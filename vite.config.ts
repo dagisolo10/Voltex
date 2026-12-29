@@ -1,7 +1,7 @@
 import react from "@vitejs/plugin-react";
 import process from "node:process";
-import path from "path";
-import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
+import { defineConfig, normalizePath } from "vite";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -11,7 +11,7 @@ export default defineConfig(() => ({
 
     resolve: {
         alias: {
-            "@": path.resolve(import.meta.url, "/src"),
+            "@": normalizePath(fileURLToPath(new URL("./src", import.meta.url))),
         },
     },
 
