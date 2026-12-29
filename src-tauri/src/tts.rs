@@ -19,7 +19,21 @@ static OUTPUT_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct TtsConfig {
     pub piper_bin: PathBuf,
     pub model_path: PathBuf,
+    pub kokoro: Option<KokoroConfig>,
 }
+
+#[derive(Debug, Clone)]
+pub struct KokoroConfig {
+    pub python: PathBuf,
+    pub model_dir: PathBuf,
+    pub speaker: u32,
+}
+
+pub const KOKORO_VOICES: [&str; 28] = [
+    "Alloy", "Aoede", "Bella", "Heart", "Jessica", "Kore", "Nicole", "Nova", "River", "Sarah",
+    "Sky", "Adam", "Echo", "Eric", "Fenrir", "Liam", "Michael", "Onyx", "Puck", "Santa", "Alice",
+    "Emma", "Isabella", "Lily", "Daniel", "Fable", "George", "Lewis",
+];
 
 impl TtsConfig {
     #[cfg(test)]
@@ -27,6 +41,7 @@ impl TtsConfig {
         Self {
             piper_bin,
             model_path,
+            kokoro: None,
         }
     }
 
@@ -37,6 +52,12 @@ impl TtsConfig {
     }
 
     pub fn voice_label(&self) -> String {
+        if let Some(k) = &self.kokoro {
+            return format!(
+                "Kokoro · {}",
+                KOKORO_VOICES.get(k.speaker as usize).unwrap_or(&"Voice")
+            );
+        }
         let stem = self
             .model_path
             .file_stem()
@@ -88,23 +109,54 @@ pub enum TtsError {
     )]
     OutputDir(String),
 
-    #[error("Failed to start Piper: {0}")]
+    #[error("Kokoro is not ready: {0}")]
+    KokoroNotReady(String),
+
+    #[error("Failed to start speech engine: {0}")]
     Spawn(String),
 
-    #[error("Failed while sending text to Piper: {0}")]
+    #[error("Failed while sending text to the speech engine: {0}")]
     Stdin(String),
 
-    #[error("Piper took too long to generate speech (timed out after {0} seconds).")]
+    #[error("The speech engine took too long (timed out after {0} seconds).")]
     Timeout(u64),
 
-    #[error("Piper could not generate speech: {0}")]
+    #[error("The speech engine could not generate speech: {0}")]
     PiperFailed(String),
 
-    #[error("Piper finished but no valid audio file was produced at {0}.")]
+    #[error("The speech engine produced no valid audio file at {0}.")]
     MissingOutput(String),
 }
 
 fn validate_environment(config: &TtsConfig) -> Result<(), TtsError> {
+    if let Some(k) = &config.kokoro {
+        if !crate::capture::is_executable(&k.python) {
+            return Err(TtsError::KokoroNotReady(format!(
+                "Python not found or not executable: {}",
+                k.python.display()
+            )));
+        }
+        for name in [
+            "model.onnx",
+            "voices.bin",
+            "tokens.txt",
+            "lexicon-us-en.txt",
+            "lexicon-zh.txt",
+        ] {
+            if !k.model_dir.join(name).is_file() {
+                return Err(TtsError::KokoroNotReady(format!(
+                    "Missing {}",
+                    k.model_dir.join(name).display()
+                )));
+            }
+        }
+        if !k.model_dir.join("espeak-ng-data").is_dir() || k.speaker > 27 {
+            return Err(TtsError::KokoroNotReady(
+                "Expected Kokoro v1.0 model data and a valid speaker.".into(),
+            ));
+        }
+        return Ok(());
+    }
     let piper_display = config.piper_bin.display().to_string();
     if !config.piper_bin.is_file() {
         return Err(TtsError::PiperNotFound(piper_display));
@@ -169,14 +221,25 @@ pub async fn synthesize(
     let seq = OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed);
     let output_path = output_dir.join(format!("utterance-{millis}-{seq}.wav"));
 
-    let mut command = Command::new(&config.piper_bin);
+    let mut command = if let Some(k) = &config.kokoro {
+        let mut cmd = Command::new(&k.python);
+        cmd.arg("-c")
+            .arg(include_str!("kokoro-synthesis.py"))
+            .arg(&k.model_dir)
+            .arg(k.speaker.to_string())
+            .arg(&output_path);
+        cmd
+    } else {
+        let mut cmd = Command::new(&config.piper_bin);
+        cmd.arg("--model")
+            .arg(&config.model_path)
+            .arg("--config")
+            .arg(config.config_path())
+            .arg("--output_file")
+            .arg(&output_path);
+        cmd
+    };
     command
-        .arg("--model")
-        .arg(&config.model_path)
-        .arg("--config")
-        .arg(config.config_path())
-        .arg("--output_file")
-        .arg(&output_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -184,7 +247,7 @@ pub async fn synthesize(
 
     let mut child = command.spawn().map_err(|e| {
         let _ = std::fs::remove_file(&output_path);
-        TtsError::Spawn(format!("{} ({e})", config.piper_bin.display()))
+        TtsError::Spawn(e.to_string())
     })?;
 
     let write_result = match child.stdin.take() {

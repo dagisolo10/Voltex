@@ -17,6 +17,14 @@ pub struct AppSettings {
     pub speech_speed: f32,
     #[serde(default = "default_shortcut")]
     pub capture_shortcut: String,
+    #[serde(default = "default_engine")]
+    pub speech_engine: String,
+    #[serde(default)]
+    pub kokoro_python: String,
+    #[serde(default)]
+    pub kokoro_dir: String,
+    #[serde(default = "default_kokoro_speaker")]
+    pub kokoro_speaker: u32,
 }
 
 fn default_piper_placeholder() -> String {
@@ -24,6 +32,12 @@ fn default_piper_placeholder() -> String {
 }
 fn default_model_placeholder() -> String {
     String::new()
+}
+fn default_engine() -> String {
+    "piper".to_string()
+}
+fn default_kokoro_speaker() -> u32 {
+    3
 }
 fn default_speed() -> f32 {
     1.0
@@ -71,6 +85,16 @@ impl AppSettings {
             model_path: model_path.to_string_lossy().into_owned(),
             speech_speed: 1.0,
             capture_shortcut: default_shortcut(),
+            speech_engine: default_engine(),
+            kokoro_python: home
+                .join(".local/share/kokoro-venv/bin/python")
+                .to_string_lossy()
+                .into_owned(),
+            kokoro_dir: models_dir(app_data)
+                .join("kokoro-multi-lang-v1_0")
+                .to_string_lossy()
+                .into_owned(),
+            kokoro_speaker: default_kokoro_speaker(),
         }
     }
 
@@ -100,6 +124,20 @@ impl AppSettings {
         } else {
             self.model_path = expand_home(&self.model_path, &home);
         }
+        if self.speech_engine != "kokoro" {
+            self.speech_engine = default_engine();
+        }
+        self.kokoro_python = if self.kokoro_python.trim().is_empty() {
+            defaults.kokoro_python.clone()
+        } else {
+            expand_home(&self.kokoro_python, &home)
+        };
+        self.kokoro_dir = if self.kokoro_dir.trim().is_empty() {
+            defaults.kokoro_dir.clone()
+        } else {
+            expand_home(&self.kokoro_dir, &home)
+        };
+        self.kokoro_speaker = self.kokoro_speaker.min(27);
         if !self.speech_speed.is_finite() {
             self.speech_speed = 1.0;
         }
@@ -300,6 +338,10 @@ mod tests {
             model_path: "".to_string(),
             speech_speed: 99.0,
             capture_shortcut: "".to_string(),
+            speech_engine: default_engine(),
+            kokoro_python: String::new(),
+            kokoro_dir: String::new(),
+            kokoro_speaker: 3,
         };
         let defaults = AppSettings::defaults(Path::new("/home/alice"), Path::new("/tmp/ra"));
         s.sanitize(&defaults);

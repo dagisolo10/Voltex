@@ -15,11 +15,10 @@
             {
                 "label": "main",
                 "title": "Reading Assistant",
-                "width": 1140,
-                "height": 660,
-                "minWidth": 920,
-                "minHeight": 600,
+                "width": 660,
+                "height": 320,
                 "resizable": true,
+                "decorations": false,
                 "center": true,
                 "visible": false
             }

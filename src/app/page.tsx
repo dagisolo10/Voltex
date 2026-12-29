@@ -1,10 +1,12 @@
 import AudioPlayer, { type AudioPlayerHandle, type PlaybackActivity, type PlayerTrack } from "@/components/player/audio-player";
-import SettingsDialog, { type AppSettings, type DependenciesReport, type HotkeyStatus } from "@/components/settings-dialog";
+import SettingsDialog, { type AppSettings, type DependenciesReport, type HotkeyStatus, type VoiceInfo } from "@/components/settings-dialog";
+import { Button } from "@/components/ui/button";
+import { VoiceSelector } from "@/components/voice-selector";
 import { makePassageTitle } from "@/lib/format";
-import { DARK_PILL_BTN_CLASS, DARK_PILL_BTN_STYLE, DARK_PILL_STYLE, RAISED_LIGHT_BTN_CLASS } from "@/lib/surface-styles";
+import { KOKORO_VOICES } from "@/lib/kokoro-voices";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AlertCircle, Highlighter, Loader2, Maximize2, ScanText, SlidersHorizontal, X } from "lucide-react";
+import { AlertCircle, Highlighter, ScanText, Settings2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type AppPhase = "idle" | "capturing" | "extracting" | "generating" | "playing" | "paused" | "error";
@@ -66,37 +68,6 @@ function shortVoiceSubtitle(modelPath: string | undefined): string {
     return `Piper · ${stem}`;
 }
 
-const STATE_DOT_COLORS: Record<AppPhase, string> = {
-    idle: "#9a9a94",
-    capturing: "#eb5f2f",
-    extracting: "#eb5f2f",
-    generating: "#eb5f2f",
-    playing: "#eb5f2f",
-    paused: "#e5b454",
-    error: "#ff5f56",
-};
-
-function LogoMark({ small = false }: { small?: boolean }) {
-    const size = small ? 20 : 38;
-    return (
-        <div
-            className={`flex ${small ? "size-5 rounded-[6px]" : "size-[38px] rounded-[13px]"} shrink-0 items-center justify-center bg-[linear-gradient(180deg,#ffffff_0%,#ededE8_100%)] ring-1 ring-black/5 ${
-                small ? "shadow-[0_2px_5px_rgba(0,0,0,0.3),inset_0_1px_0_#ffffff]" : "shadow-[0_10px_22px_-6px_rgba(0,0,0,0.6),0_3px_8px_rgba(0,0,0,0.3),inset_0_1.5px_0_#ffffff]"
-            }`}
-        >
-            <svg width={size * 0.64} height={size * 0.64} viewBox="0 0 24 24" aria-hidden="true">
-                <g stroke="#eb5f2f" strokeWidth="2.4" strokeLinecap="round">
-                    <path d="M4 10v4" />
-                    <path d="M8 6.5v11" />
-                    <path d="M12 4v16" />
-                    <path d="M16 7.5v9" />
-                    <path d="M20 10.5v3" />
-                </g>
-            </svg>
-        </div>
-    );
-}
-
 export function App() {
     const isMini = useMemo(() => getCurrentWindow().label === "mini", []);
 
@@ -113,6 +84,8 @@ export function App() {
     const [deps, setDeps] = useState<DependenciesReport | null>(null);
     const [hotkey, setHotkey] = useState<HotkeyStatus | null>(null);
     const [miniTextOpen, setMiniTextOpen] = useState(false);
+    const [voices, setVoices] = useState<VoiceInfo[]>([]);
+    const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
     const playerRef = useRef<AudioPlayerHandle | null>(null);
     const miniContentRef = useRef<HTMLDivElement | null>(null);
@@ -156,7 +129,6 @@ export function App() {
     // Measure intrinsic content, independently of the viewport. Serialize resize
     // requests so rapid toggles cannot apply an older height after a newer one.
     useEffect(() => {
-        if (!isMini) return;
         const el = miniContentRef.current;
         if (!el) return;
         let disposed = false;
@@ -171,7 +143,7 @@ export function App() {
                 while (!disposed && pending !== applied) {
                     const height = pending;
                     try {
-                        await invoke("resize_mini_popup", { height, viewportHeight: window.innerHeight });
+                        await invoke(isMini ? "resize_mini_popup" : "resize_main_card", { height, viewportHeight: window.innerHeight });
                         applied = height;
                     } catch (err) {
                         console.warn("Could not resize mini player", err);
@@ -261,7 +233,8 @@ export function App() {
                 const newTrack: SessionTrack = {
                     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                     title: makePassageTitle(sourceText, isMini ? 28 : 36),
-                    subtitle: shortVoiceSubtitle(settingsRef.current?.modelPath),
+                    subtitle:
+                        settingsRef.current?.speechEngine === "kokoro" ? `Kokoro · ${KOKORO_VOICES[settingsRef.current.kokoroSpeaker] ?? "Voice"}` : shortVoiceSubtitle(settingsRef.current?.modelPath),
                     src: blobUrl,
                     text: sourceText,
                 };
@@ -386,6 +359,9 @@ export function App() {
     // Shared initial settings + backend status events (scoped to this window).
     useEffect(() => {
         const win = getCurrentWindow();
+        invoke<VoiceInfo[]>("list_voices")
+            .then(setVoices)
+            .catch(() => undefined);
         invoke<AppSettings>("get_settings")
             .then((loaded) => setSettings(loaded))
             .catch((err) => {
@@ -610,344 +586,126 @@ export function App() {
     const isBusy = phase === "capturing" || phase === "extracting" || phase === "generating";
     const shortcutDisplay = hotkey?.shortcut || settings?.captureShortcut || "Ctrl+Shift+R";
 
-    const openFullAppFromMini = useCallback(async () => {
-        try {
-            await invoke("open_full_app", {
-                text: text.trim().length > 0 ? text : null,
-                autoRead: phaseRef.current === "playing",
+    const savePreferences = useCallback(
+        (patch: Partial<AppSettings>): Promise<boolean> => {
+            const operation = saveQueueRef.current.then(async () => {
+                const current = settingsRef.current;
+                if (!current) return false;
+                try {
+                    const saved = await invoke<AppSettings>("save_settings", { newSettings: { ...current, ...patch } });
+                    settingsRef.current = saved;
+                    setSettings(saved);
+                    return true;
+                } catch (err) {
+                    showNotice(`Could not save settings: ${parseError(err).message}`);
+                    return false;
+                }
             });
-        } catch (err) {
-            showNotice(`Could not open full app: ${parseError(err).message}`);
-        }
-    }, [showNotice, text]);
+            saveQueueRef.current = operation;
+            return operation;
+        },
+        [showNotice],
+    );
 
-    const closeMiniPopup = useCallback(async () => {
+    const closeCard = useCallback(async () => {
+        playerRef.current?.stop();
         try {
-            playerRef.current?.stop();
-            await invoke("close_mini_popup");
+            if (isMini) await invoke("close_mini_popup");
+            else await getCurrentWindow().hide();
         } catch {
-            try {
-                await getCurrentWindow().close();
-            } catch {
-                // ignore
-            }
+            showNotice("Could not close the window.");
         }
-    }, []);
-
-    if (isMini) {
-        return (
-            <div
-                className="w-full bg-[#0b0b0c] p-2.5 text-[#262626] select-none"
-                data-phase={phase}
-                data-mode="mini"
-                data-source={sourceLabel}
-                data-status-detail={statusDetail}
-            >
-                <div ref={miniContentRef} className="flex w-full shrink-0 flex-col gap-2" data-part="mini-content">
-                    {/* Slim dark remote-control strip (drag handle + minimal icon actions) */}
-                    <div className="flex h-8 shrink-0 cursor-default items-center justify-between gap-2 rounded-full px-2.5" style={DARK_PILL_STYLE} data-tauri-drag-region data-part="mini-toolbar">
-                        <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region title={statusDetail}>
-                            <span data-tauri-drag-region>
-                                <LogoMark small />
-                            </span>
-                            <span className="text-[11px] font-semibold tracking-tight text-[#f0f0ee]" data-tauri-drag-region>
-                                Reading Assistant
-                            </span>
-                            <span className="text-[10px] font-medium text-[#8d8d88] tabular-nums" data-tauri-drag-region>
-                                {shortcutDisplay}
-                            </span>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1">
-                            <button
-                                type="button"
-                                onClick={handleMiniCapture}
-                                disabled={phase === "capturing" || phase === "extracting"}
-                                className="flex size-6 cursor-pointer items-center justify-center rounded-full text-[#e8e8e5] transition-all hover:bg-white/15 hover:text-white active:scale-95 disabled:opacity-35"
-                                title={`Capture screen region (OCR) — ${shortcutDisplay}`}
-                                aria-label="Capture screen region"
-                                data-action="mini-capture"
-                            >
-                                <ScanText size={13} strokeWidth={2.1} />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => void handleReadSelection()}
-                                disabled={phase === "capturing" || phase === "extracting"}
-                                className="flex size-6 cursor-pointer items-center justify-center rounded-full text-[#e8e8e5] transition-all hover:bg-white/15 hover:text-white active:scale-95 disabled:opacity-35"
-                                title="Read highlighted text without copying"
-                                aria-label="Read selection"
-                                data-action="mini-selection"
-                            >
-                                <Highlighter size={13} strokeWidth={2.1} />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => void openFullAppFromMini()}
-                                className="flex size-6 cursor-pointer items-center justify-center rounded-full text-[#e8e8e5] transition-all hover:bg-white/15 hover:text-white active:scale-95"
-                                title="Open full app (independent window)"
-                                aria-label="Open full app"
-                                data-action="mini-open-full"
-                            >
-                                <Maximize2 size={12} strokeWidth={2.2} />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => void closeMiniPopup()}
-                                className="flex size-6 cursor-pointer items-center justify-center rounded-full text-[#bdbdb8] transition-all hover:bg-white/15 hover:text-white active:scale-95"
-                                title="Dismiss popup (app keeps running in background)"
-                                aria-label="Close mini player"
-                                data-action="mini-close"
-                            >
-                                <X size={14} strokeWidth={2.2} />
-                            </button>
-                        </div>
-                    </div>
-
-                    {errorMessage && (
-                        <div
-                            className="flex shrink-0 items-start justify-between gap-2 rounded-2xl bg-[#fff3ef] px-3 py-2 text-[11px] leading-snug text-[#b0341f] ring-1 ring-[#eb5f2f]/25"
-                            style={{ boxShadow: "0 8px 18px -6px rgba(0,0,0,0.45), inset 0 1px 0 #ffffff" }}
-                            role="alert"
-                        >
-                            <div className="flex min-w-0 items-start gap-1.5">
-                                <AlertCircle size={13} className="mt-0.5 shrink-0 text-[#e5531f]" />
-                                <span className="line-clamp-3" title={errorMessage}>
-                                    {errorMessage}
-                                </span>
-                            </div>
-                            <button type="button" onClick={() => setErrorMessage(null)} className="shrink-0 cursor-pointer text-[#d0654c] hover:text-[#8c2412]" aria-label="Dismiss error">
-                                <X size={12} />
-                            </button>
-                        </div>
-                    )}
-
-                    {!errorMessage && notice && (
-                        <div className="flex shrink-0 items-center justify-between gap-2 rounded-full bg-[#fbfbf9] px-3 py-1.5 text-[11px] text-[#4c4c47] shadow-lg ring-1 ring-black/5" role="status">
-                            <span className="truncate" title={notice}>
-                                {notice}
-                            </span>
-                            <button type="button" onClick={() => setNotice(null)} className="shrink-0 cursor-pointer text-[#8a8a84] hover:text-[#222]" aria-label="Dismiss notice">
-                                <X size={12} />
-                            </button>
-                        </div>
-                    )}
-
-                    <AudioPlayer
-                        ref={playerRef}
-                        tracks={tracks}
-                        currentIndex={currentIndex}
-                        onSelectTrack={handleSelectTrack}
-                        defaultSpeed={settings?.speechSpeed ?? 1}
-                        onPlaybackActivity={handlePlaybackActivity}
-                        statusLabel={PHASE_LABELS[phase]}
-                        text={text}
-                        onTextChange={handleTextChange}
-                        onReadText={(value) => void startReading(value, "typed")}
-                        onReadSelection={() => void handleReadSelection()}
-                        onCaptureScreen={handleMiniCapture}
-                        isBusy={isBusy}
-                        onCancelBusy={cancelBusyWork}
-                        compact={true}
-                        textOpen={miniTextOpen}
-                        onTextOpenChange={setMiniTextOpen}
-                    />
-                </div>
-            </div>
-        );
-    }
+    }, [isMini, showNotice]);
 
     return (
-        <div
-            className="flex h-screen w-screen flex-col overflow-hidden text-[#f5f5f3] select-none"
-            style={{ background: "radial-gradient(ellipse at 50% 30%, #1c1c1f 0%, #111113 55%, #09090a 100%)" }}
-            data-phase={phase}
-            data-mode="full"
-            data-source={sourceLabel}
-            data-status-detail={statusDetail}
-        >
-            {/* Top bar */}
-            <header className="flex shrink-0 items-center justify-between gap-4 px-7 pt-5 pb-3">
-                <div className="flex min-w-0 items-center gap-3">
-                    <LogoMark />
-                    <span className="truncate text-[16px] font-semibold tracking-tight text-white">Reading Assistant</span>
-
-                    <div
-                        className="ml-1 flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5"
-                        style={DARK_PILL_STYLE}
-                        data-state-badge={PHASE_LABELS[phase]}
-                        role="status"
-                        aria-label={`App state: ${PHASE_LABELS[phase]}`}
-                    >
-                        <span className={`size-2 rounded-full ${isBusy || phase === "playing" ? "dot-pulse" : ""}`} style={{ backgroundColor: STATE_DOT_COLORS[phase] }} />
-                        <span className="text-xs font-medium text-[#f0f0ee]">{PHASE_LABELS[phase]}</span>
-                    </div>
-
-                    <span className="hidden max-w-72 truncate text-xs text-[#8a8a85] xl:inline" title={statusDetail}>
-                        {statusDetail}
-                    </span>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2.5">
-                    <button
-                        type="button"
-                        onClick={() => setSettingsOpen(true)}
-                        className={`${DARK_PILL_BTN_CLASS} gap-2.5 px-3.5 py-2`}
-                        style={DARK_PILL_BTN_STYLE}
-                        title={hotkey?.message ?? `Global shortcut: ${shortcutDisplay}`}
-                    >
-                        <span className="font-mono text-[11px] font-medium tracking-tight text-[#e8e8e5] tabular-nums">{shortcutDisplay}</span>
-                        <span
-                            className={`size-1.5 rounded-full ${hotkey?.active ? "bg-emerald-400" : "bg-amber-400"}`}
-                            aria-label={hotkey?.active ? "Global shortcut active" : "Global shortcut inactive"}
-                        />
-                    </button>
-
-                    <button type="button" onClick={() => setSettingsOpen(true)} className={`${RAISED_LIGHT_BTN_CLASS} gap-2 px-4 py-2 text-xs font-semibold`}>
-                        <SlidersHorizontal size={14} />
-                        Settings
-                    </button>
-                </div>
-            </header>
-
-            {/* Error / notice banners */}
-            {(errorMessage || notice) && (
-                <div className="mx-auto w-full max-w-170 shrink-0 px-6 pt-1">
-                    {errorMessage && (
-                        <div
-                            className="flex items-start justify-between gap-3 rounded-2xl bg-[#fff3ef] px-4 py-2.5 text-xs leading-relaxed text-[#b0341f] shadow-[0_14px_30px_-12px_rgba(0,0,0,0.7),inset_0_1px_0_#ffffff]"
-                            role="alert"
-                        >
-                            <div className="flex items-start gap-2">
-                                <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#e5531f]" />
-                                <span>
-                                    <strong className="font-semibold">Error: </strong>
-                                    {errorMessage}
-                                </span>
-                            </div>
-                            <button type="button" onClick={() => setErrorMessage(null)} className="cursor-pointer text-[#d0654c] hover:text-[#8c2412]" aria-label="Dismiss error">
-                                <X size={15} />
-                            </button>
-                        </div>
-                    )}
-                    {!errorMessage && notice && (
-                        <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#fbfbf9] px-4 py-2 text-xs text-[#3d3d38] shadow-[0_14px_30px_-12px_rgba(0,0,0,0.7),inset_0_1px_0_#ffffff]">
-                            <span>{notice}</span>
-                            <button type="button" onClick={() => setNotice(null)} className="cursor-pointer text-[#8a8a84] hover:text-[#222]" aria-label="Dismiss notice">
-                                <X size={14} />
-                            </button>
-                        </div>
-                    )}
-                </div>
-            )}
-
-            {/* Center stage: player is the hero, text input stays tucked inside its bottom chevron drawer */}
-            <main className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-3">
-                <div className="flex w-full max-w-160 flex-col items-center">
-                    <div className="mb-5 flex flex-wrap items-center justify-center gap-2.5">
-                        <button
-                            type="button"
-                            onClick={() => void handleScreenRead("button")}
-                            disabled={phase === "capturing" || phase === "extracting"}
-                            className={`${DARK_PILL_BTN_CLASS} gap-2 px-4 py-2 text-xs font-semibold`}
-                            style={DARK_PILL_BTN_STYLE}
-                            title={`Select a screen region, extract its text and read it (${shortcutDisplay} also reads highlighted text first)`}
-                            aria-label="Read from screen"
-                        >
-                            <ScanText size={14} className="text-[#ff7d52]" />
-                            Read from screen
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => void handleReadSelection()}
-                            disabled={phase === "capturing" || phase === "extracting"}
-                            className={`${RAISED_LIGHT_BTN_CLASS} gap-2 px-4 py-2 text-xs font-semibold`}
-                            title="Read currently highlighted text from any app without copying to clipboard"
-                            aria-label="Read selection"
-                        >
-                            <Highlighter size={13} />
-                            Read selection
-                        </button>
-
-                        {isBusy && (
-                            <button type="button" onClick={cancelBusyWork} className={`${RAISED_LIGHT_BTN_CLASS} gap-1.5 px-3.5 py-2 text-xs font-semibold`} title="Cancel current operation">
-                                <Loader2 size={12} className="animate-spin" />
-                                Cancel
-                            </button>
+        <div className="w-full bg-[#0b0b0c] p-2.5 text-[#262626] select-none" data-phase={phase} data-mode={isMini ? "mini" : "card"} data-source={sourceLabel} data-status-detail={statusDetail}>
+            <div ref={miniContentRef} className="w-full" data-part="card-content">
+                {(errorMessage || notice || (deps && !deps.allReady)) && (
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-[#fbfbf9] px-3 py-2 text-xs" role="status">
+                        <span className="flex min-w-0 items-center gap-2">
+                            {errorMessage && <AlertCircle size={14} className="shrink-0 text-[#b0341f]" />}
+                            <span className="line-clamp-3">{errorMessage || notice || "Speech or capture dependencies need attention."}</span>
+                        </span>
+                        {(errorMessage || notice) && (
+                            <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label="Dismiss message"
+                                onClick={() => {
+                                    setErrorMessage(null);
+                                    setNotice(null);
+                                }}
+                            >
+                                <X />
+                            </Button>
                         )}
                     </div>
-
-                    <AudioPlayer
-                        ref={playerRef}
-                        tracks={tracks}
-                        currentIndex={currentIndex}
-                        onSelectTrack={handleSelectTrack}
-                        defaultSpeed={settings?.speechSpeed ?? 1}
-                        onPlaybackActivity={handlePlaybackActivity}
-                        statusLabel={PHASE_LABELS[phase]}
-                        text={text}
-                        onTextChange={handleTextChange}
-                        onReadText={(value) => void startReading(value, "typed")}
-                        onReadSelection={() => void handleReadSelection()}
-                        onCaptureScreen={() => void handleScreenRead("button")}
-                        isBusy={isBusy}
-                        onCancelBusy={cancelBusyWork}
-                    />
-
-                    {/* Session passages (appears once multiple passages exist) */}
-                    {tracks.length > 1 && (
-                        <div className="mt-5 flex max-w-full flex-wrap items-center justify-center gap-1.5" aria-label="Session passages">
-                            {tracks.slice(-6).map((track, offset) => {
-                                const idx = tracks.length - Math.min(tracks.length, 6) + offset;
-                                const active = idx === currentIndex;
-                                return (
-                                    <button
-                                        key={track.id}
-                                        type="button"
-                                        onClick={() => handleSelectTrack(idx)}
-                                        title={track.title}
-                                        aria-label={`Session passage ${idx + 1}`}
-                                        className={`max-w-36 truncate rounded-full px-3 py-1 text-[11px] font-medium transition-all ${
-                                            active
-                                                ? "bg-[#242424] text-white shadow-[0_6px_14px_-4px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.18)]"
-                                                : "bg-white/6 text-[#b5b5b0] hover:bg-white/12 hover:text-white"
-                                        }`}
-                                    >
-                                        {track.title}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
-
-                    <div className="mt-5 flex w-full items-center justify-between gap-3 px-1 text-[11px] text-[#74746f]">
-                        <span>Space play/pause · Ctrl+Enter read · Esc stop · {shortcutDisplay} reads selection anywhere</span>
-                        {deps && !deps.allReady ? (
-                            <button type="button" onClick={() => setSettingsOpen(true)} className="shrink-0 cursor-pointer font-medium text-[#f0b357] hover:underline">
-                                Dependencies missing — check Settings
-                            </button>
-                        ) : deps?.allReady ? (
-                            <span className="flex shrink-0 items-center gap-1.5 text-[#86cfa5]">
-                                <span className="size-1.5 rounded-full bg-emerald-400" />
-                                Offline ready
+                )}
+                <AudioPlayer
+                    ref={playerRef}
+                    tracks={tracks}
+                    currentIndex={currentIndex}
+                    onSelectTrack={handleSelectTrack}
+                    defaultSpeed={settings?.speechSpeed ?? 1}
+                    onSpeedChange={(speechSpeed) => void savePreferences({ speechSpeed })}
+                    onPlaybackActivity={handlePlaybackActivity}
+                    statusLabel={PHASE_LABELS[phase]}
+                    text={text}
+                    onTextChange={handleTextChange}
+                    onReadText={(value) => void startReading(value, "typed")}
+                    onReadSelection={() => void handleReadSelection()}
+                    onCaptureScreen={isMini ? handleMiniCapture : () => void handleScreenRead("button")}
+                    isBusy={isBusy}
+                    onCancelBusy={cancelBusyWork}
+                    compact
+                    textOpen={miniTextOpen}
+                    onTextOpenChange={setMiniTextOpen}
+                    toolbar={
+                        <div className="mb-3 grid grid-cols-[minmax(0,1fr)_minmax(0,15rem)_auto] items-center gap-3">
+                            <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[#73736d]" data-tauri-drag-region title={statusDetail}>
+                                Reading Assistant
                             </span>
-                        ) : null}
-                    </div>
-                </div>
-            </main>
-
-            {settingsOpen && settings && (
-                <SettingsDialog
-                    initialSettings={settings}
-                    onClose={() => setSettingsOpen(false)}
-                    onSaved={(saved) => {
-                        setSettings(saved);
-                        refreshSystemStatus();
-                        showNotice("Settings saved.");
-                    }}
+                            <div className="min-w-0">{settings && <VoiceSelector settings={settings} voices={voices} onChange={(patch) => void savePreferences(patch)} />}</div>
+                            <div className="flex shrink-0 items-center gap-2">
+                                <Button
+                                    variant="outline"
+                                    size="icon"
+                                    title="Read from screen"
+                                    aria-label="Read from screen"
+                                    disabled={phase === "capturing" || phase === "extracting"}
+                                    onClick={isMini ? handleMiniCapture : () => void handleScreenRead("button")}
+                                >
+                                    <ScanText />
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="icon"
+                                    title={`Read selection · ${shortcutDisplay}`}
+                                    aria-label="Read selection"
+                                    disabled={phase === "capturing" || phase === "extracting"}
+                                    onClick={() => void handleReadSelection()}
+                                >
+                                    <Highlighter />
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="icon"
+                                    title={hotkey?.message ?? "Settings"}
+                                    aria-label="Settings"
+                                    aria-expanded={settingsOpen}
+                                    onClick={() => setSettingsOpen((open) => !open)}
+                                >
+                                    <Settings2 />
+                                </Button>
+                                <Button variant="ghost" size="icon" aria-label="Close window" onClick={() => void closeCard()}>
+                                    <X />
+                                </Button>
+                            </div>
+                        </div>
+                    }
+                    settingsPanel={settingsOpen && settings ? <SettingsDialog initialSettings={settings} onClose={() => setSettingsOpen(false)} onSave={savePreferences} /> : null}
                 />
-            )}
+            </div>
         </div>
     );
 }

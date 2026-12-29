@@ -6,11 +6,11 @@ Offline Linux desktop reading assistant using Tauri v2, React, TypeScript, Tailw
 
 ## Structure
 
-- `src/app/page.tsx` owns the main and independent mini window experiences.
+- `src/app/page.tsx` owns the shared compact card experience for the main and mini windows. Both windows follow the card’s intrinsic height. Voice and speed are selected on the card; settings expose the capture shortcut.
 - `src/components/player/audio-player.tsx` contains playback, transport, download and the collapsible input drawer.
 - `src/components/player/waveform-artwork.tsx` and `src/lib/pcm-spectrum.ts` render the voice-reactive EQ from decoded PCM at the audio clock. Keep direct audio output for accurate WebKitGTK timing.
 - `src-tauri/src/lib.rs` manages windows, commands and the background instance. Mini resizing is serialized and anchored at its bottom edge, with Hyprland geometry updates.
-- `src-tauri/src/tts.rs` runs Piper. `src-tauri/src/speech-cache.rs` caches and joins PCM chunks. Cache keys include text and voice/executable fingerprints. Playback rate is applied in the player.
+- `src-tauri/src/tts.rs` runs Piper or the optional Kokoro adapter. `src-tauri/src/speech-cache.rs` caches and joins PCM chunks. Cache keys include text and voice/executable fingerprints. Playback rate is applied in the player.
 - `src-tauri/src/capture.rs`, `hotkey.rs` and `settings.rs` handle capture, shortcuts and settings.
 
 ## Commands
@@ -22,7 +22,7 @@ Offline Linux desktop reading assistant using Tauri v2, React, TypeScript, Tailw
 
 ## Local data and testing
 
-Voice models are stored separately in app data or configured in Settings. Never commit or bundle ONNX files. Preserve existing changes and kebab-case filenames. Do not make a Git commit without an explicit request.
+Voice models are stored separately in app data. Kokoro uses the documented local Python environment and model folder. Never commit or bundle ONNX files. Preserve existing changes and kebab-case filenames. Do not make a Git commit without an explicit request.
 
 The cache is stored under app data in `speech-cache`, bounded to roughly 256 MiB. Clear it while the app is stopped. Downloads are written by the Rust command to the user's Downloads directory.
 

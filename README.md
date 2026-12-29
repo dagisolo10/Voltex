@@ -1,6 +1,6 @@
 # Reading Assistant
 
-An offline Linux desktop reader powered by Piper. Type or paste a passage, read the current Wayland primary selection, or select a screen region for OCR. The independent mini player can stay above other windows while the main window is hidden.
+An offline Linux desktop reader with Piper and optional Kokoro voices. Type or paste a passage, read the current Wayland primary selection, or select a screen region for OCR. The independent mini player can stay above other windows while the main window is hidden.
 
 ## Requirements
 
@@ -17,14 +17,15 @@ bun install
 bun run tauri dev
 ```
 
-Set the Piper executable and model in Settings. Defaults can be supplied through `PIPER_BIN` and `PIPER_MODEL_PATH`. On first launch the app also looks for the default Mike model in the project’s ignored `models` folder and Downloads, and copies it into the app data directory when available. Keep model files out of Git and install them separately.
+Voice setup uses local files. Defaults can be supplied through `PIPER_BIN` and `PIPER_MODEL_PATH`. On first launch the app also looks for the default Mike model in the project’s ignored `models` folder and Downloads, and copies it into the app data directory when available. Keep model files out of Git and install them separately.
 
 ## Using the reader
 
-- Open the main window to edit text. Use the bottom chevron to show or hide the input drawer.
+- The window contains a single compact player card. Use the bottom chevron to open or close the text input. The window follows the card height.
+- Choose a voice from the dropdown at the top of the card. Changes are saved for subsequent speech.
 - The default global shortcut is Ctrl+Shift+R. Highlight text in another application and trigger the shortcut to read the primary selection. With no selection, the shortcut opens the region selector. Escape cancels selection.
-- The mini toolbar also provides explicit region capture, selection reading, opening the full window and dismissal.
-- Use the player controls for playback, restart, previous/next passages, stop, repeat, volume, speed and WAV export to Downloads. Speed and export are icon buttons. The equalizer follows the generated speech waveform.
+- The card also provides explicit region capture, selection reading and settings for the capture shortcut.
+- Use the player controls for playback, restart, previous/next passages, stop, repeat, volume, the labeled speed selector and WAV export to Downloads. The equalizer follows the generated speech waveform.
 - Closing the main window leaves the background reader running. Closing the mini player dismisses that window.
 
 ## Speech cache
@@ -33,17 +34,57 @@ Generated speech is cached locally by sentence or bounded text chunk in the app 
 
 ## Build and package
 
+From the project directory, run
+
+```sh
+bun run update
+```
+
+This builds the app, creates an Arch package and installs it with Pacman. Run it as your normal user. The command asks for your password only when installation begins. Restart Reading Assistant after updating.
+
+To build the package without installing it, run
+
+```sh
+bun run package:arch
+```
+
+The package is saved in `src-tauri/target/release/bundle/pacman/`. The package helper requires Python, Bun, makepkg and Pacman. It increments the package release when the same app version is installed. Voice models stay outside the package.
+
+For development checks, run
+
 ```sh
 bun run build
 cd src-tauri && cargo test
 ```
 
-From the repository root, build the Arch package with
+For login startup, add `reading-assistant --background` to your Hyprland autostart configuration. The app registers its shortcut when running.
+
+## Optional Kokoro voices
+
+Kokoro v1.0 offers 28 American and British English speakers. Try Heart, Bella,
+Nicole, Emma, George or Lewis in the voice selector on the card. The app uses the local Sherpa-ONNX
+Python runtime and the `kokoro-multi-lang-v1_0` model bundle. Piper remains
+available without this setup.
+
+Install a compatible Python environment and Sherpa-ONNX, for example with uv.
 
 ```sh
-bun run tauri build --bundles pacman
+uv venv --python 3.12 ~/.local/share/kokoro-venv
+uv pip install --python ~/.local/share/kokoro-venv/bin/python sherpa-onnx
 ```
 
-The Tauri bundler creates a local archive and PKGBUILD in `src-tauri/target/release/bundle/pacman/`. To create the installable package, run `makepkg -f --nodeps` in that directory as your normal user. If the generated PKGBUILD repeats GTK dependencies, remove the duplicates first. On filesystems that reject ownership preservation under fakeroot, change `cp -a` in its package function to `cp -R --preserve=mode,timestamps,links`. Install the resulting file with `sudo pacman -U /absolute/path/to/reading-assistant-0.1.0-1-x86_64.pkg.tar.zst`. The package excludes voice models. Configure Piper and its model before reading.
+Download and extract the model separately. It is several hundred megabytes and
+must stay outside Git and the application package.
 
-For login startup, add `reading-assistant --background` to your Hyprland autostart configuration. The app registers its shortcut when running.
+```sh
+mkdir -p ~/.local/share/com.ayakashi.readingassistant/models
+curl -fL -o /tmp/kokoro-multi-lang-v1_0.tar.bz2 \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
+tar -xjf /tmp/kokoro-multi-lang-v1_0.tar.bz2 \
+  -C ~/.local/share/com.ayakashi.readingassistant/models
+```
+
+Choose any **Kokoro** voice from the card’s voice selector. The default paths above are used automatically.
+The model and runtime are used offline after installation. See the
+[Sherpa-ONNX model documentation](https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_0.html)
+for samples and speaker IDs.

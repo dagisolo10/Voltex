@@ -30,10 +30,8 @@ struct AppState {
     mini_size: Mutex<(f64, f64)>,
 }
 
-const MINI_W: f64 = 560.0;
+const MINI_W: f64 = 660.0;
 const MINI_H: f64 = 240.0;
-const FULL_W: f64 = 1140.0;
-const FULL_H: f64 = 660.0;
 const MINI_TITLE: &str = "Reading Assistant Mini";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,18 +140,20 @@ return "ok"
     run_hypr_lua(&script);
 }
 
-fn apply_main_hypr_unfloat() {
+fn apply_main_hypr_size(height: f64) {
     let script = format!(
         r#"
 local wins = hl.get_windows and hl.get_windows() or {{}}
 for _, w in ipairs(wins) do
-  if tostring(w.class) == "reading-assistant" and tostring(w.title) ~= "{title}" then
-    pcall(function() hl.dispatch(hl.dsp.window.float({{ action = "off", window = w }})) end)
+  if tostring(w.class) == "reading-assistant" and tostring(w.title) == "Reading Assistant" then
+    pcall(function() hl.dispatch(hl.dsp.window.float({{ action = "on", window = w }})) end)
+    pcall(function() hl.dispatch(hl.dsp.window.resize({{ window = w, x = {width}, y = {height} }})) end)
   end
 end
 return "ok"
 "#,
-        title = MINI_TITLE
+        width = MINI_W.round() as i64,
+        height = height.round() as i64
     );
     run_hypr_lua(&script);
 }
@@ -198,39 +198,23 @@ fn show_full_main_window(app: &AppHandle) {
         return;
     };
     if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(mut m) = state.window_mode.lock() {
-            *m = "full".to_string();
+        if let Ok(mut mode) = state.window_mode.lock() {
+            *mode = "full".to_string();
         }
     }
     let _ = window.set_title("Reading Assistant");
-    let _ = window.set_always_on_top(false);
-    let _ = window.set_decorations(true);
+    let _ = window.set_decorations(false);
     let _ = window.set_resizable(true);
     let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize {
-        width: 920.0,
-        height: 600.0,
+        width: 1.0,
+        height: 1.0,
     })));
-    apply_main_hypr_unfloat();
-    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
-        width: FULL_W,
-        height: FULL_H,
-    }));
-    let _ = window.center();
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-
-    let app_handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        apply_main_hypr_unfloat();
-        let _ = app_handle.get_webview_window("main").map(|w| {
-            w.set_size(tauri::Size::Logical(tauri::LogicalSize {
-                width: FULL_W,
-                height: FULL_H,
-            }))
-        });
-    });
+    if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+        apply_main_hypr_size(size.height as f64 / scale.max(0.5));
+    }
     let _ = app.emit_to("main", "window-mode", "full");
 }
 
@@ -324,19 +308,21 @@ async fn save_settings(
         .map(|s| s.capture_shortcut.clone())
         .unwrap_or_default();
 
-    hotkey::parse_shortcut(&candidate.capture_shortcut)
-        .map_err(|e| CommandError::new("invalid_shortcut", e))?;
-    hotkey::apply_shortcut(&candidate.capture_shortcut)
-        .await
-        .map_err(|e| {
-            let prev = old_shortcut.clone();
-            tauri::async_runtime::spawn(async move {
-                if !prev.is_empty() {
-                    let _ = hotkey::apply_shortcut(&prev).await;
-                }
-            });
-            CommandError::new("hotkey_failed", e)
-        })?;
+    if candidate.capture_shortcut != old_shortcut {
+        hotkey::parse_shortcut(&candidate.capture_shortcut)
+            .map_err(|e| CommandError::new("invalid_shortcut", e))?;
+        hotkey::apply_shortcut(&candidate.capture_shortcut)
+            .await
+            .map_err(|e| {
+                let prev = old_shortcut.clone();
+                tauri::async_runtime::spawn(async move {
+                    if !prev.is_empty() {
+                        let _ = hotkey::apply_shortcut(&prev).await;
+                    }
+                });
+                CommandError::new("hotkey_failed", e)
+            })?;
+    }
 
     candidate
         .save(&state.config_dir)
@@ -361,20 +347,85 @@ fn list_voices(state: State<'_, AppState>) -> Vec<VoiceInfo> {
 async fn check_dependencies(
     piper_bin: Option<String>,
     model_path: Option<String>,
+    speech_engine: Option<String>,
+    kokoro_python: Option<String>,
+    kokoro_dir: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<DependenciesReport, CommandError> {
-    let (default_piper, default_model) = state
+    let settings = state
         .settings
         .lock()
-        .map(|s| (s.piper_bin.clone(), s.model_path.clone()))
-        .unwrap_or_default();
+        .map(|s| s.clone())
+        .map_err(|_| CommandError::new("internal", "Settings lock is poisoned."))?;
     let piper = piper_bin
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(default_piper);
+        .unwrap_or(settings.piper_bin);
     let model = model_path
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(default_model);
-    Ok(capture::check_dependencies(&piper, &model).await)
+        .unwrap_or(settings.model_path);
+    let mut report = capture::check_dependencies(&piper, &model).await;
+    if speech_engine.as_deref().unwrap_or(&settings.speech_engine) == "kokoro" {
+        let python = kokoro_python.unwrap_or(settings.kokoro_python);
+        let dir = PathBuf::from(kokoro_dir.unwrap_or(settings.kokoro_dir));
+        let runtime_ok = if capture::is_executable(std::path::Path::new(&python)) {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::process::Command::new(&python)
+                    .args(["-c", "import sherpa_onnx"])
+                    .stdin(std::process::Stdio::null())
+                    .output(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        let model_ok = [
+            "model.onnx",
+            "voices.bin",
+            "tokens.txt",
+            "lexicon-us-en.txt",
+            "lexicon-zh.txt",
+        ]
+        .iter()
+        .all(|f| dir.join(f).is_file())
+            && dir.join("espeak-ng-data").is_dir();
+        report
+            .items
+            .retain(|i| i.key != "piper" && i.key != "model");
+        report.items.insert(
+            0,
+            capture::DependencyItem {
+                key: "kokoro".into(),
+                label: "Kokoro runtime".into(),
+                ok: runtime_ok,
+                detail: if runtime_ok {
+                    format!("Sherpa-ONNX ready: {python}")
+                } else {
+                    format!("Install sherpa-onnx in the selected Python environment: {python}")
+                },
+            },
+        );
+        report.items.insert(
+            1,
+            capture::DependencyItem {
+                key: "kokoro-model".into(),
+                label: "Kokoro v1.0 model".into(),
+                ok: model_ok,
+                detail: if model_ok {
+                    format!("Model ready: {}", dir.display())
+                } else {
+                    format!("Extract kokoro-en-v0_19 to {}", dir.display())
+                },
+            },
+        );
+        report.speech_ready = runtime_ok && model_ok;
+        report.all_ready = report.speech_ready && report.capture_ready;
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -438,16 +489,19 @@ async fn synthesize_speech(
         ));
     }
 
-    let (piper_bin, model_path) = state
+    let config = state
         .settings
         .lock()
-        .map(|s| (s.piper_bin.clone(), s.model_path.clone()))
+        .map(|s| TtsConfig {
+            piper_bin: PathBuf::from(&s.piper_bin),
+            model_path: PathBuf::from(&s.model_path),
+            kokoro: (s.speech_engine == "kokoro").then(|| tts::KokoroConfig {
+                python: PathBuf::from(&s.kokoro_python),
+                model_dir: PathBuf::from(&s.kokoro_dir),
+                speaker: s.kokoro_speaker,
+            }),
+        })
         .map_err(|_| CommandError::new("internal", "Settings lock is poisoned."))?;
-
-    let config = TtsConfig {
-        piper_bin: PathBuf::from(piper_bin),
-        model_path: PathBuf::from(model_path),
-    };
     let audio_dir = state.app_data_dir.join("audio");
     let cache_dir = state.app_data_dir.join("speech-cache");
     let is_screen = matches!(origin.as_deref(), Some("screen" | "selection"));
@@ -783,16 +837,60 @@ fn mini_hypr_geometry() -> Option<(f64, f64, f64)> {
     ))
 }
 
+/// Fit the main card to its intrinsic content height. The frontend serializes
+/// requests so a stale measurement cannot overwrite a newer one.
+#[tauri::command]
+fn resize_main_card(
+    app: AppHandle,
+    height: f64,
+    viewport_height: Option<f64>,
+) -> Result<(), CommandError> {
+    if !height.is_finite() {
+        return Ok(());
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let native_height = window
+        .inner_size()
+        .ok()
+        .map(|size| size.height as f64 / scale);
+    let ratio = viewport_height
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .zip(native_height)
+        .map(|(css, native)| native / css)
+        .filter(|r| (0.5..=2.0).contains(r))
+        .unwrap_or(1.0);
+    let target = (height * ratio).round().clamp(140.0, 700.0);
+    if native_height.is_some_and(|h| (h - target).abs() < 1.0) {
+        return Ok(());
+    }
+    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
+        width: MINI_W,
+        height: target,
+    }));
+    apply_main_hypr_size(target);
+    Ok(())
+}
+
 /// Fit the frameless mini popup's height to its content while keeping its bottom edge
 /// anchored in place so expanding the text drawer grows upward. The frontend
 /// sends serialized intrinsic-height measurements after each layout change.
 #[tauri::command]
-fn resize_mini_popup(app: AppHandle, height: f64, viewport_height: Option<f64>) -> Result<(), CommandError> {
+fn resize_mini_popup(
+    app: AppHandle,
+    height: f64,
+    viewport_height: Option<f64>,
+) -> Result<(), CommandError> {
     if !height.is_finite() {
         return Ok(());
     }
     if std::env::var_os("READING_ASSISTANT_RESIZE_DEBUG").is_some() {
-        eprintln!("mini resize requested: {height}, hypr geometry: {:?}", mini_hypr_geometry());
+        eprintln!(
+            "mini resize requested: {height}, hypr geometry: {:?}",
+            mini_hypr_geometry()
+        );
     }
     let hypr_geometry = mini_hypr_geometry();
     let Some(window) = app.get_webview_window("mini") else {
@@ -1180,6 +1278,7 @@ pub fn run() {
             close_mini_popup,
             read_selected_text,
             resize_mini_popup,
+            resize_main_card,
             save_audio_wav,
         ])
         .build(tauri::generate_context!())

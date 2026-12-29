@@ -31,14 +31,37 @@ fn chunks(text: &str) -> Vec<String> {
 fn fingerprint(config: &TtsConfig) -> Option<Vec<u8>> {
     let mut hash = Sha256::new();
     hash.update(CACHE_VERSION);
-    for path in [&config.piper_bin, &config.model_path, &config.config_path()] {
+    let paths = if let Some(k) = &config.kokoro {
+        hash.update(b"kokoro");
+        hash.update(k.speaker.to_le_bytes());
+        hash.update(include_str!("kokoro-synthesis.py").as_bytes());
+        vec![
+            k.python.clone(),
+            k.model_dir.join("model.onnx"),
+            k.model_dir.join("voices.bin"),
+            k.model_dir.join("tokens.txt"),
+            k.model_dir.join("lexicon-us-en.txt"),
+            k.model_dir.join("lexicon-zh.txt"),
+            k.model_dir.join("espeak-ng-data"),
+        ]
+    } else {
+        hash.update(b"piper");
+        vec![
+            config.piper_bin.clone(),
+            config.model_path.clone(),
+            config.config_path(),
+        ]
+    };
+    for path in &paths {
         let metadata = std::fs::metadata(path).ok()?;
         let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
         hash.update(path.as_os_str().as_encoded_bytes());
         hash.update(metadata.len().to_le_bytes());
         hash.update(modified.as_nanos().to_le_bytes());
     }
-    hash.update(std::fs::read(config.config_path()).ok()?);
+    if config.kokoro.is_none() {
+        hash.update(std::fs::read(config.config_path()).ok()?);
+    }
     Some(hash.finalize().to_vec())
 }
 
