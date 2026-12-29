@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::tts::{self, TtsConfig};
 
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
-const CACHE_VERSION: &[u8] = b"reading-assistant-pcm-v1";
+const CACHE_VERSION: &[u8] = b"voltex-pcm-v1";
 
 fn chunks(text: &str) -> Vec<String> {
     let mut result = Vec::new();

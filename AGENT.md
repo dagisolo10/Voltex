@@ -1,8 +1,8 @@
-# Reading Assistant project notes
+# Voltex project notes
 
 ## Scope
 
-Offline Linux and Windows desktop reading assistant using Tauri v2, React, TypeScript, Tailwind and Rust. Piper generates WAV speech. Wayland primary selection is read through wl-paste without changing the clipboard. The global shortcut falls back to slurp, grim and Tesseract region OCR.
+Offline Linux and Windows Voltex desktop reader using Tauri v2, React, TypeScript, Tailwind and Rust. Piper generates WAV speech. Wayland primary selection is read through wl-paste without changing the clipboard. The global shortcut falls back to slurp, grim and Tesseract region OCR.
 
 ## Structure
 
@@ -35,11 +35,11 @@ Notify the user before interactive desktop tests. Restore the original workspace
 
 The following records earlier implementation decisions and reference measurements. Current behavior and commands are described above.
 
-# AGENT.md — Linux Reading Assistant Context
+# AGENT.md — Linux Voltex Context
 
 ## Goal & Scope
 
-Offline Linux desktop text-to-speech reading assistant:
+Offline Linux Voltex desktop text-to-speech reader:
 
 1. User pastes/types text and clicks **Read**.
 2. Rust backend runs **Piper TTS 1.9.2** via CLI (no shell, text passed via stdin).
@@ -52,7 +52,7 @@ Out of scope (do not add): screen capture, OCR, grim/slurp region selection, ext
 
 - Tauri v2 (`tauri` 2.13.x) + React 19 + TypeScript (~6.0) + Vite 8.
 - Tailwind CSS v4 (`src/app/index.css`), `@fontsource-variable/inter`, `lucide-react`, `@base-ui/react` + shadcn-style `Button` in `src/components/ui/button.tsx`.
-- Package manager: `bun` (1.4.3). `package.json` name is still `screen-mirror` (template leftover); crate/lib names in `Cargo.toml` (`screen-mirror`, `screen_mirror_lib`) left unchanged intentionally to avoid breaking build config.
+- Package manager: `bun` (1.4.3). `package.json` name is still `voltex` (template leftover); crate/lib names in `Cargo.toml` (`voltex`, `screen_mirror_lib`) left unchanged intentionally to avoid breaking build config.
 - Existing Cargo deps used: `tokio` (`process`, `sync`, `time`, `macros`, plus `io-util` unified from Tauri), `thiserror`, `serde`, `serde_json`. `tauri-plugin-opener` kept.
 
 ## Key Commands

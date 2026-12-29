@@ -388,7 +388,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "reading-assistant-test-{label}-{}-{}",
+            "voltex-test-{label}-{}-{}",
             std::process::id(),
             OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -464,7 +464,7 @@ mod tests {
         let dir = temp_dir("live");
         let marker = dir.join("pwned");
         let text = format!(
-            "Hello from the reading assistant! Literal shell text: $(touch {}) and `touch {}` must not run.",
+            "Hello from Voltex! Literal shell text: $(touch {}) and `touch {}` must not run.",
             marker.display(),
             marker.display()
         );

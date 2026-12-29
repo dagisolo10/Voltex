@@ -1,4 +1,4 @@
-"""Build the Reading Assistant Arch package, optionally installing it with Pacman."""
+"""Build the Voltex Arch package, optionally installing it with Pacman."""
 
 import argparse
 import os
@@ -11,7 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE = ROOT / "src-tauri/target/release/bundle/pacman"
-PACKAGE = "reading-assistant"
+PACKAGE = "voltex"
 
 
 def run(*args, cwd=ROOT, capture=False):
@@ -69,7 +69,8 @@ def main():
 
     run("bun", "run", "bundle")
     prepare_pkgbuild()
-    run("makepkg", "-f", "--nodeps", cwd=BUNDLE)
+    # Remove the previous extraction so renamed app files cannot leak into the package.
+    run("makepkg", "-f", "--cleanbuild", "--nodeps", cwd=BUNDLE)
     packages = run("makepkg", "--packagelist", cwd=BUNDLE, capture=True).stdout.splitlines()
     candidates = [Path(p) for p in packages if Path(p).name.startswith(PACKAGE + "-")]
     if len(candidates) != 1 or not candidates[0].is_file():

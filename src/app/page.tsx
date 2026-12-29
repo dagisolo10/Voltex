@@ -206,7 +206,7 @@ export function App() {
                 setStatusDetail("Waiting for text to read");
                 void invoke("send_notification", {
                     title: "Input needed",
-                    body: "Enter text or select a screen region for Reading Assistant to read.",
+                    body: "Enter text or select a screen region for Voltex to read.",
                 }).catch(() => undefined);
                 return;
             }
@@ -663,7 +663,7 @@ export function App() {
                     toolbar={
                         <div className="mb-3 grid grid-cols-[minmax(0,1fr)_minmax(0,15rem)_auto] items-center gap-3">
                             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[#73736d]" data-tauri-drag-region title={statusDetail}>
-                                Reading Assistant
+                                Voltex
                             </span>
                             <div className="min-w-0">{settings && <VoiceSelector settings={settings} voices={voices} onChange={(patch) => void savePreferences(patch)} />}</div>
                             <div className="flex shrink-0 items-center gap-2">

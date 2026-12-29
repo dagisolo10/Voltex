@@ -1,4 +1,4 @@
-# Reading Assistant
+# Voltex
 
 An offline desktop reader for Linux and Windows. Paste text, read a selection, or capture text from a screen region with OCR. Choose local Piper or Kokoro voices and listen with a compact player.
 
@@ -24,10 +24,10 @@ sudo pacman -S --needed slurp grim tesseract tesseract-data-eng wl-clipboard lib
 Install the package you built or received. Replace the example filename with the actual file.
 
 ```sh
-sudo pacman -U ./reading-assistant-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./voltex-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
-Use your actual package filename, including its version and release. Pacman resolves the dependencies declared by the package. Launch **Reading Assistant** from the app menu or run `reading-assistant`.
+Use your actual package filename, including its version and release. Pacman resolves the dependencies declared by the package. Launch **Voltex** from the app menu or run `voltex`.
 
 ### Set up Piper on Linux
 
@@ -42,7 +42,7 @@ python3 -m venv ~/.local/share/piper-venv
 Download a matching voice and configuration. This example installs the English (US) Lessac medium voice. Browse [Piper voices](https://huggingface.co/rhasspy/piper-voices) and the [Lessac files](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) for alternatives.
 
 ```sh
-model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/com.ayakashi.readingassistant/models"
+model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/com.ayakashi.voltex/models"
 base="https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium"
 mkdir -p "$model_dir"
 curl -fL "$base/en_US-lessac-medium.onnx" -o "$model_dir/en_US-lessac-medium.onnx"
@@ -55,20 +55,20 @@ Restart the app and select **Lessac** in the voice menu. For other voices, keep 
 
 On Hyprland, the app registers `Ctrl+Shift+R` while running. Highlight text in another app and press the shortcut to read the selection. If nothing is selected, choose a screen region. Press Escape to cancel capture.
 
-On other Wayland compositors, bind `reading-assistant --trigger-capture` in your compositor's shortcut settings. The app uses `wl-clipboard` for primary selection and `slurp`, `grim` and Tesseract for region OCR. For login startup, add `reading-assistant --background` to your desktop's autostart configuration.
+On other Wayland compositors, bind `voltex --trigger-capture` in your compositor's shortcut settings. The app uses `wl-clipboard` for primary selection and `slurp`, `grim` and Tesseract for region OCR. For login startup, add `voltex --background` to your desktop's autostart configuration.
 
 ## Install on Windows
 
-1. Run the NSIS `-setup.exe` or MSI installer. Follow the Windows prompts and launch **Reading Assistant** from Start.
+1. Run the NSIS `-setup.exe` or MSI installer. Follow the Windows prompts and launch **Voltex** from Start.
 2. Install [Python 3.12](https://www.python.org/downloads/windows/) for the speech engine. The Windows Python launcher (`py`) should be available.
 3. Open PowerShell and install Piper and its voice using the commands below.
 
 ```powershell
-$venv = "$env:LOCALAPPDATA\ReadingAssistant\piper-venv"
+$venv = "$env:LOCALAPPDATA\Voltex\piper-venv"
 py -3.12 -m venv $venv
 & "$venv\Scripts\python.exe" -m pip install "piper-tts==1.9.2"
 
-$models = "$env:APPDATA\com.ayakashi.readingassistant\models"
+$models = "$env:APPDATA\com.ayakashi.voltex\models"
 $base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium"
 New-Item -ItemType Directory -Force $models | Out-Null
 Invoke-WebRequest "$base/en_US-lessac-medium.onnx" -OutFile "$models\en_US-lessac-medium.onnx"
@@ -100,7 +100,7 @@ On Linux
 ```sh
 python3 -m venv ~/.local/share/kokoro-venv
 ~/.local/share/kokoro-venv/bin/python -m pip install sherpa-onnx
-model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/com.ayakashi.readingassistant/models"
+model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/com.ayakashi.voltex/models"
 mkdir -p "$model_dir"
 curl -fL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2 -o /tmp/kokoro-multi-lang-v1_0.tar.bz2
 tar -xjf /tmp/kokoro-multi-lang-v1_0.tar.bz2 -C "$model_dir"
@@ -109,16 +109,16 @@ tar -xjf /tmp/kokoro-multi-lang-v1_0.tar.bz2 -C "$model_dir"
 On Windows PowerShell
 
 ```powershell
-$venv = "$env:LOCALAPPDATA\ReadingAssistant\kokoro-venv"
+$venv = "$env:LOCALAPPDATA\Voltex\kokoro-venv"
 py -3.12 -m venv $venv
 & "$venv\Scripts\python.exe" -m pip install sherpa-onnx
-$models = "$env:APPDATA\com.ayakashi.readingassistant\models"
+$models = "$env:APPDATA\com.ayakashi.voltex\models"
 New-Item -ItemType Directory -Force $models | Out-Null
 Invoke-WebRequest "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2" -OutFile "$env:TEMP\kokoro.tar.bz2"
 tar -xjf "$env:TEMP\kokoro.tar.bz2" -C $models
 ```
 
-After extraction, the models folder should contain `kokoro-multi-lang-v1_0` with `model.onnx`, `voices.bin` and the other model data. Restart Reading Assistant and choose a Kokoro voice in the player.
+After extraction, the models folder should contain `kokoro-multi-lang-v1_0` with `model.onnx`, `voices.bin` and the other model data. Restart Voltex and choose a Kokoro voice in the player.
 
 ## Build and package
 
@@ -169,7 +169,7 @@ The cross-built setup goes under `src-tauri/target/x86_64-pc-windows-msvc/releas
 
 ### GitHub Actions
 
-If this repository is hosted on GitHub with Actions enabled, open **Actions → Windows installers → Run workflow**. After a successful run, download the `reading-assistant-windows` artifact from the run's summary. See [GitHub's workflow instructions](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+If this repository is hosted on GitHub with Actions enabled, open **Actions → Windows installers → Run workflow**. After a successful run, download the `voltex-windows` artifact from the run's summary. See [GitHub's workflow instructions](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 
 ### Checks
 
@@ -183,7 +183,7 @@ Some speech tests need a local Piper installation and model. Windows packaging s
 
 ## Troubleshooting and local data
 
-- **No voice appears:** put the model and matching configuration in the app's `models` folder, then restart. Linux uses `~/.local/share/com.ayakashi.readingassistant/models` by default. Windows uses `%APPDATA%\com.ayakashi.readingassistant\models`.
+- **No voice appears:** put the model and matching configuration in the app's `models` folder, then restart. Linux uses `~/.local/share/com.ayakashi.voltex/models` by default. Windows uses `%APPDATA%\com.ayakashi.voltex\models`.
 - **Piper is missing:** install it in the environment shown above. Custom installations can set `PIPER_BIN` and `PIPER_MODEL_PATH` before first launch. Existing settings are retained.
 - **Screen capture fails:** check the OCR tools and English data. On Windows, verify Tesseract is installed. On Linux, verify the session uses Wayland and the capture tools are available.
 - **Shortcut does nothing:** ensure the background app is running and the shortcut is not already assigned to another application.

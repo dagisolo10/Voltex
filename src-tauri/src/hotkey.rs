@@ -12,7 +12,7 @@ use tokio::process::Command;
 use crate::capture::find_program;
 
 #[cfg(not(windows))]
-const HYPRLAND_GLOBAL_KEY: &str = "__readingAssistantHotkeyBind";
+const HYPRLAND_GLOBAL_KEY: &str = "__voltexHotkeyBind";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShortcutSpec {
@@ -211,7 +211,7 @@ fn shell_quote(value: &str) -> String {
 
 #[cfg(not(windows))]
 pub fn current_exe_path() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/reading-assistant"))
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/voltex"))
 }
 
 /// Command that any desktop environment can bind to trigger region reading.

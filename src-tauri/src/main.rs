@@ -19,10 +19,10 @@ fn main() {
         } else {
             "focus\n"
         };
-        if reading_assistant_lib::forward_to_running(message) {
+        if voltex_lib::forward_to_running(message) {
             return;
         }
     }
 
-    reading_assistant_lib::run();
+    voltex_lib::run();
 }

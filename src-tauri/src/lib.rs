@@ -35,7 +35,7 @@ struct AppState {
 
 const MINI_W: f64 = 660.0;
 const MINI_H: f64 = 240.0;
-const MINI_TITLE: &str = "Reading Assistant Mini";
+const MINI_TITLE: &str = "Voltex Mini";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,7 +126,7 @@ fn apply_mini_hypr_geometry(width: f64, height: f64, x: f64, y: f64) {
         r#"
 local wins = hl.get_windows and hl.get_windows() or {{}}
 for _, w in ipairs(wins) do
-  if tostring(w.class) == "reading-assistant" and tostring(w.title) == "{title}" then
+  if tostring(w.class) == "voltex" and tostring(w.title) == "{title}" then
     pcall(function() hl.dispatch(hl.dsp.window.float({{ action = "on", window = w }})) end)
     pcall(function() hl.dispatch(hl.dsp.window.resize({{ window = w, x = {w}, y = {h} }})) end)
     pcall(function() hl.dispatch(hl.dsp.window.move({{ window = w, x = {x}, y = {y} }})) end)
@@ -148,7 +148,7 @@ fn apply_main_hypr_size(height: f64) {
         r#"
 local wins = hl.get_windows and hl.get_windows() or {{}}
 for _, w in ipairs(wins) do
-  if tostring(w.class) == "reading-assistant" and tostring(w.title) == "Reading Assistant" then
+  if tostring(w.class) == "voltex" and tostring(w.title) == "Voltex" then
     pcall(function() hl.dispatch(hl.dsp.window.float({{ action = "on", window = w }})) end)
     pcall(function() hl.dispatch(hl.dsp.window.resize({{ window = w, x = {width}, y = {height} }})) end)
   end
@@ -205,7 +205,7 @@ fn show_full_main_window(app: &AppHandle) {
             *mode = "full".to_string();
         }
     }
-    let _ = window.set_title("Reading Assistant");
+    let _ = window.set_title("Voltex");
     let _ = window.set_decorations(false);
     let _ = window.set_resizable(true);
     let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize {
@@ -251,8 +251,8 @@ fn remove_job(state: &AppState, kind: &str) {
 fn socket_file_path() -> PathBuf {
     let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join(format!("reading-assistant-{user}.sock")),
-        None => std::env::temp_dir().join(format!("reading-assistant-{user}.sock")),
+        Some(dir) => PathBuf::from(dir).join(format!("voltex-{user}.sock")),
+        None => std::env::temp_dir().join(format!("voltex-{user}.sock")),
     }
 }
 
@@ -277,7 +277,7 @@ fn windows_pipe_name() -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
-    format!(r"\\.\pipe\reading-assistant-{safe}")
+    format!(r"\\.\pipe\voltex-{safe}")
 }
 
 #[cfg(windows)]
@@ -607,7 +607,7 @@ async fn run_mini_capture_flow(app: AppHandle) {
         }
         Err(err) => {
             eprintln!(
-                "reading-assistant: primary selection check failed ({}), falling back to region OCR",
+                "voltex: primary selection check failed ({}), falling back to region OCR",
                 err.message
             );
         }
@@ -617,7 +617,7 @@ async fn run_mini_capture_flow(app: AppHandle) {
 }
 
 /// Explicit screen-region capture flow (`Capture` button in mini): always runs `slurp`
-/// over the currently focused app (hiding Reading Assistant first), then reads via OCR.
+/// over the currently focused app (hiding Voltex first), then reads via OCR.
 async fn run_region_capture_flow(app: AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         abort_job(&state, "capture");
@@ -699,7 +699,7 @@ async fn read_selected_text() -> Result<String, CommandError> {
         Some(text) => Ok(text),
         None => Err(CommandError::new(
             "empty_selection",
-            "No text is currently selected. Highlight text in an app first — Reading Assistant reads your highlighted text directly without copying to the clipboard.",
+            "No text is currently selected. Highlight text in an app first — Voltex reads your highlighted text directly without copying to the clipboard.",
         )),
     }
 }
@@ -787,7 +787,7 @@ fn start_hotkey_listener(app: AppHandle, shortcut: String) {
                 let _ = app.emit("hotkey-status", &status);
             }
             Err(err) => {
-                eprintln!("reading-assistant: global hotkey could not be bound: {err}");
+                eprintln!("voltex: global hotkey could not be bound: {err}");
                 let status = HotkeyStatus {
                     supported: cfg!(windows) || hotkey::is_hyprland(),
                     active: false,
@@ -906,7 +906,7 @@ fn resize_mini_popup(
     if !height.is_finite() {
         return Ok(());
     }
-    if std::env::var_os("READING_ASSISTANT_RESIZE_DEBUG").is_some() {
+    if std::env::var_os("VOLTEX_RESIZE_DEBUG").is_some() {
         eprintln!(
             "mini resize requested: {height}, hypr geometry: {:?}",
             mini_hypr_geometry()
@@ -1145,7 +1145,7 @@ fn start_command_socket(app: AppHandle) -> std::io::Result<()> {
         let listener = match tokio::net::UnixListener::from_std(std_listener) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("reading-assistant: could not register command socket: {e}");
+                eprintln!("voltex: could not register command socket: {e}");
                 return;
             }
         };
@@ -1277,7 +1277,7 @@ pub fn run() {
             std::fs::create_dir_all(&app_data_dir)?;
 
             if let Err(e) = settings::seed_default_model(&app_data_dir, &home_dir) {
-                eprintln!("reading-assistant: model seed warning: {e}");
+                eprintln!("voltex: model seed warning: {e}");
             }
 
             let settings_file = config_dir.join("settings.json");
@@ -1303,7 +1303,7 @@ pub fn run() {
 
             #[cfg(unix)]
             if let Err(e) = start_command_socket(handle.clone()) {
-                eprintln!("reading-assistant: could not start command socket: {e}");
+                eprintln!("voltex: could not start command socket: {e}");
             }
 
             app.manage(AppState {
@@ -1319,7 +1319,7 @@ pub fn run() {
 
             #[cfg(windows)]
             if let Err(e) = start_windows_command_pipe(handle.clone()) {
-                eprintln!("reading-assistant: could not start command pipe: {e}");
+                eprintln!("voltex: could not start command pipe: {e}");
             }
 
             if initial_mode == "background" || initial_mode == "capture-startup" {

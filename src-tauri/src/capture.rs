@@ -424,7 +424,7 @@ fn parse_selection_text(raw_bytes: &[u8]) -> Option<String> {
 ///
 /// Uses `wl-paste --primary`, which reads the selection buffer owned by the source app:
 /// it never sends Ctrl+C, never touches the CLIPBOARD buffer, and works even after
-/// Reading Assistant takes focus. Returns `Ok(None)` when nothing text-like is selected.
+/// Voltex takes focus. Returns `Ok(None)` when nothing text-like is selected.
 pub async fn read_primary_selection() -> Result<Option<String>, CommandError> {
     #[cfg(windows)]
     {
@@ -828,7 +828,7 @@ pub async fn notify(title: &str, body: &str) {
         if let Some(notify_bin) = find_program("notify-send") {
             let body_short: String = body.chars().take(240).collect();
             let _ = Command::new(notify_bin)
-                .args(["-a", "Reading Assistant", "-t", "4500", title, &body_short])
+                .args(["-a", "Voltex", "-t", "4500", title, &body_short])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

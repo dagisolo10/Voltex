@@ -65,13 +65,16 @@ pub fn home_directory() -> PathBuf {
 
 fn local_venv(home: &Path, name: &str, executable: &str) -> PathBuf {
     #[cfg(windows)]
-    return std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("AppData/Local"))
-        .join("ReadingAssistant")
-        .join(name)
-        .join("Scripts")
-        .join(format!("{executable}.exe"));
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Local"));
+        return base
+            .join("Voltex")
+            .join(name)
+            .join("Scripts")
+            .join(format!("{executable}.exe"));
+    }
     #[cfg(not(windows))]
     home.join(".local/share")
         .join(name)
@@ -103,6 +106,7 @@ impl AppSettings {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| models_dir(app_data).join(DEFAULT_VOICE_FILE));
+        let kokoro_dir = models_dir(app_data).join("kokoro-multi-lang-v1_0");
 
         Self {
             piper_bin: default_piper_bin(home).to_string_lossy().into_owned(),
@@ -113,10 +117,7 @@ impl AppSettings {
             kokoro_python: local_venv(home, "kokoro-venv", "python")
                 .to_string_lossy()
                 .into_owned(),
-            kokoro_dir: models_dir(app_data)
-                .join("kokoro-multi-lang-v1_0")
-                .to_string_lossy()
-                .into_owned(),
+            kokoro_dir: kokoro_dir.to_string_lossy().into_owned(),
             kokoro_speaker: default_kokoro_speaker(),
         }
     }
