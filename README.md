@@ -1,106 +1,192 @@
 # Reading Assistant
 
-An offline desktop reader for Linux and Windows with Piper and optional Kokoro voices. Type or paste a passage, read the current Wayland primary selection, or select a screen region for OCR. The independent mini player can stay above other windows while the main window is hidden.
+An offline desktop reader for Linux and Windows. Paste text, read a selection, or capture text from a screen region with OCR. Choose local Piper or Kokoro voices and listen with a compact player.
 
-## Requirements
+## Getting started
 
-### Linux
+You need the app **and** a speech engine with voice data. Voice models are downloaded separately and are never included in the packages. Once set up, speech synthesis runs locally.
 
-- Wayland. Global shortcuts are registered automatically on Hyprland.
-- Piper and a matching `.onnx` voice model and `.onnx.json` configuration, or the optional Kokoro setup below.
-- For screen reading, install `slurp`, `grim`, `tesseract` and English OCR data.
-- For highlighted text, install `wl-clipboard`. Notifications use `libnotify`.
-- Building requires Rust, Bun, Python, Tauri's Linux prerequisites, GTK 3 and WebKitGTK 4.1.
+| Platform | App package | Additional downloads |
+| --- | --- | --- |
+| Arch Linux | `.pkg.tar.zst`, installed with Pacman | Piper and a voice, or Kokoro; OCR and Wayland tools |
+| Windows | NSIS `-setup.exe` or MSI | Piper and a voice, or Kokoro; Tesseract for screen OCR |
 
-### Windows
+If you received an installer, use the steps below. To create one from source, see [Build and package](#build-and-package). Windows installers can also be downloaded from a successful [Windows installers workflow](#github-actions) run in the repository's Actions tab.
 
-- Windows 10 or 11 with WebView2. The installer can install the WebView2 runtime if needed.
-- Windows PowerShell for screen selection, notifications and highlighted-text reading. The app registers the global shortcut with Windows.
-- Tesseract OCR with English data for region reading. The app checks PATH and the standard Tesseract-OCR folder in Program Files.
-- Piper with a matching voice model and configuration, or Kokoro in a Python virtual environment. The default Windows virtual environments are under `%LOCALAPPDATA%\ReadingAssistant\piper-venv` and `kokoro-venv`, using their `Scripts` executables. Voice models live in the app data `models` folder.
-- Highlighted-text reading uses Windows UI Automation. Applications that do not expose text selection can still be read through region capture.
+## Install on Arch Linux
 
-## Run from source
+Install the desktop and OCR dependencies.
+
+```sh
+sudo pacman -S --needed slurp grim tesseract tesseract-data-eng wl-clipboard libnotify
+```
+
+Install the package you built or received. Replace the example filename with the actual file.
+
+```sh
+sudo pacman -U ./reading-assistant-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+Use your actual package filename, including its version and release. Pacman resolves the dependencies declared by the package. Launch **Reading Assistant** from the app menu or run `reading-assistant`.
+
+### Set up Piper on Linux
+
+Install Python and create the engine environment.
+
+```sh
+sudo pacman -S --needed python python-pip curl
+python3 -m venv ~/.local/share/piper-venv
+~/.local/share/piper-venv/bin/python -m pip install 'piper-tts==1.9.2'
+```
+
+Download a matching voice and configuration. This example installs the English (US) Lessac medium voice. Browse [Piper voices](https://huggingface.co/rhasspy/piper-voices) and the [Lessac files](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) for alternatives.
+
+```sh
+model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/com.ayakashi.readingassistant/models"
+base="https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium"
+mkdir -p "$model_dir"
+curl -fL "$base/en_US-lessac-medium.onnx" -o "$model_dir/en_US-lessac-medium.onnx"
+curl -fL "$base/en_US-lessac-medium.onnx.json" -o "$model_dir/en_US-lessac-medium.onnx.json"
+```
+
+Restart the app and select **Lessac** in the voice menu. For other voices, keep each `.onnx` file beside its matching `.onnx.json` file in the same models directory. Review each voice's model card for its license.
+
+### Linux shortcuts
+
+On Hyprland, the app registers `Ctrl+Shift+R` while running. Highlight text in another app and press the shortcut to read the selection. If nothing is selected, choose a screen region. Press Escape to cancel capture.
+
+On other Wayland compositors, bind `reading-assistant --trigger-capture` in your compositor's shortcut settings. The app uses `wl-clipboard` for primary selection and `slurp`, `grim` and Tesseract for region OCR. For login startup, add `reading-assistant --background` to your desktop's autostart configuration.
+
+## Install on Windows
+
+1. Run the NSIS `-setup.exe` or MSI installer. Follow the Windows prompts and launch **Reading Assistant** from Start.
+2. Install [Python 3.12](https://www.python.org/downloads/windows/) for the speech engine. The Windows Python launcher (`py`) should be available.
+3. Open PowerShell and install Piper and its voice using the commands below.
+
+```powershell
+$venv = "$env:LOCALAPPDATA\ReadingAssistant\piper-venv"
+py -3.12 -m venv $venv
+& "$venv\Scripts\python.exe" -m pip install "piper-tts==1.9.2"
+
+$models = "$env:APPDATA\com.ayakashi.readingassistant\models"
+$base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium"
+New-Item -ItemType Directory -Force $models | Out-Null
+Invoke-WebRequest "$base/en_US-lessac-medium.onnx" -OutFile "$models\en_US-lessac-medium.onnx"
+Invoke-WebRequest "$base/en_US-lessac-medium.onnx.json" -OutFile "$models\en_US-lessac-medium.onnx.json"
+```
+
+Restart the app and select **Lessac**. Install additional matching model/configuration pairs in the same folder to add voices.
+
+For screen-region OCR, install [Tesseract for Windows](https://github.com/UB-Mannheim/tesseract/wiki) with English language data. The app checks the system PATH and the standard Tesseract-OCR installation folder in Program Files. Windows selection reading uses UI Automation. If an app does not expose selected text, use region capture instead.
+
+The app uses Microsoft Edge WebView2. See the [WebView2 runtime page](https://developer.microsoft.com/microsoft-edge/webview2/) if the runtime is missing.
+
+## Use the reader
+
+1. Choose a voice in the dropdown on the player card.
+2. Open the input drawer with the bottom chevron, type or paste text, then select **Read**. Close the drawer to return to the compact player.
+3. Use the screen or selection buttons on the card to read content from another application. The default global shortcut is `Ctrl+Shift+R`.
+4. Use the playback controls to pause, restart, stop, move between passages, repeat, adjust volume or change the labeled playback speed. The waveform responds to the generated audio.
+5. Use the download button to save a WAV file to Downloads. The settings button lets you change the capture shortcut.
+
+The app can remain in the background after its main window closes. Close the mini player to dismiss it.
+
+## Optional Kokoro voices
+
+Kokoro provides additional English voices, including Heart, Bella, Nicole, Emma, George and Lewis. Install the [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx) Python runtime and download the [Kokoro model bundle](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2). The bundle is large and remains on your machine. Listen to [voice samples](https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_0.html) before downloading.
+
+On Linux
+
+```sh
+python3 -m venv ~/.local/share/kokoro-venv
+~/.local/share/kokoro-venv/bin/python -m pip install sherpa-onnx
+model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/com.ayakashi.readingassistant/models"
+mkdir -p "$model_dir"
+curl -fL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2 -o /tmp/kokoro-multi-lang-v1_0.tar.bz2
+tar -xjf /tmp/kokoro-multi-lang-v1_0.tar.bz2 -C "$model_dir"
+```
+
+On Windows PowerShell
+
+```powershell
+$venv = "$env:LOCALAPPDATA\ReadingAssistant\kokoro-venv"
+py -3.12 -m venv $venv
+& "$venv\Scripts\python.exe" -m pip install sherpa-onnx
+$models = "$env:APPDATA\com.ayakashi.readingassistant\models"
+New-Item -ItemType Directory -Force $models | Out-Null
+Invoke-WebRequest "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2" -OutFile "$env:TEMP\kokoro.tar.bz2"
+tar -xjf "$env:TEMP\kokoro.tar.bz2" -C $models
+```
+
+After extraction, the models folder should contain `kokoro-multi-lang-v1_0` with `model.onnx`, `voices.bin` and the other model data. Restart Reading Assistant and choose a Kokoro voice in the player.
+
+## Build and package
+
+For development, install [Bun](https://bun.sh/), [Rust and rustup](https://rustup.rs/), Python and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On Linux, install GTK 3 and WebKitGTK 4.1 development dependencies as described by Tauri. On Windows, install the Visual Studio C++ build tools and WebView2.
+
+From the project directory
 
 ```sh
 bun install
 bun run tauri dev
 ```
 
-Voice setup uses local files. Defaults can be supplied through `PIPER_BIN` and `PIPER_MODEL_PATH`. On first launch the app also looks for the default Mike model in the project’s ignored `models` folder and Downloads, and copies it into the app data directory when available. Keep model files out of Git and install them separately.
+### Arch package
 
-## Using the reader
+Install Arch's `base-devel` tools and Pacman first. Run as your normal user.
 
-- The window contains a single compact player card. Use the bottom chevron to open or close the text input. The window follows the card height.
-- Choose a voice from the dropdown at the top of the card. Changes are saved for subsequent speech.
-- The default global shortcut is Ctrl+Shift+R. Highlight text in another application and trigger the shortcut to read the primary selection. With no selection, the shortcut opens the region selector. Escape cancels selection.
-- The card also provides explicit region capture, selection reading and settings for the capture shortcut.
-- Use the player controls for playback, restart, previous/next passages, stop, repeat, volume, the labeled speed selector and WAV export to Downloads. The equalizer follows the generated speech waveform.
-- Closing the main window leaves the background reader running. Closing the mini player dismisses that window.
+```sh
+bun run package:arch
+```
 
-## Speech cache
-
-Generated speech is cached locally by sentence or bounded text chunk in the app data directory’s `speech-cache` folder. Repeated chunks can skip synthesis. Keys include the text and a fingerprint of the Piper executable, model and configuration. Playback speed is a player setting and does not require new synthesis. The cache is capped at approximately 256 MiB and older entries are removed first. Delete the folder while the app is stopped to clear it.
-
-## Build and package
-
-From the project directory, run
+The package is written to `src-tauri/target/release/bundle/pacman/`. To build without installing on either supported platform, use `bun run package:desktop`. To build and install or update on Arch in one step
 
 ```sh
 bun run update
 ```
 
-This detects the OS and builds its installer. On Arch Linux it creates and installs a Pacman package, asking for your password when installation begins. On Windows it opens the NSIS installer. Run it as your normal user and restart Reading Assistant after updating.
+This invokes `sudo pacman -U` for installation and may ask for your password. Restart the app after updating. The helper increases the package release when rebuilding the same version.
 
-To build the current OS package without installing it, run
+### Windows installers
 
-```sh
-bun run package:desktop
+On Windows, run
+
+```powershell
+bun run package:windows
 ```
 
-On Windows, `bun run package:windows` creates NSIS and MSI installers in `src-tauri/target/release/bundle/`.
+The NSIS setup is in `src-tauri/target/release/bundle/nsis/` and the MSI is in `src-tauri/target/release/bundle/msi/`. `bun run update` builds and opens the NSIS installer.
 
-On Linux, the same command attempts an NSIS cross-build for 64-bit Windows. It requires NSIS, LLVM/LLD, cargo-xwin and the Windows MSVC Rust target. Install cargo-xwin with `cargo install --locked cargo-xwin` and add the target with `rustup target add x86_64-pc-windows-msvc`. Install NSIS and LLVM/LLD through your distribution. The resulting setup is under `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`. MSI builds require Windows.
+From Linux, `bun run package:windows` can cross-build a 64-bit NSIS setup. Install NSIS, LLVM/LLD and the MSVC Rust target, plus cargo-xwin. See [Tauri's Windows cross-build guide](https://v2.tauri.app/distribute/windows-installer/#build-windows-apps-on-linux-and-macos) for platform prerequisites.
 
-A manually triggered GitHub Actions workflow named **Windows installers** also builds downloadable artifacts.
+```sh
+cargo install --locked cargo-xwin
+rustup target add x86_64-pc-windows-msvc
+bun run package:windows
+```
 
-Arch packages are saved in `src-tauri/target/release/bundle/pacman/`. The Arch helper requires Python, Bun, makepkg and Pacman. It increments the package release when the same app version is installed. Voice models stay outside the package on both platforms.
+The cross-built setup goes under `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`. MSI builds require Windows. The helper reports missing tools before starting.
 
-For development checks, run
+### GitHub Actions
+
+If this repository is hosted on GitHub with Actions enabled, open **Actions → Windows installers → Run workflow**. After a successful run, download the `reading-assistant-windows` artifact from the run's summary. See [GitHub's workflow instructions](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+
+### Checks
 
 ```sh
 bun run build
-cd src-tauri && cargo test
+cd src-tauri
+cargo test
 ```
 
-For login startup, add `reading-assistant --background` to your Hyprland autostart configuration. The app registers its shortcut when running.
+Some speech tests need a local Piper installation and model. Windows packaging should be tested on Windows before distributing an installer.
 
-## Optional Kokoro voices
+## Troubleshooting and local data
 
-Kokoro v1.0 offers 28 American and British English speakers. Try Heart, Bella,
-Nicole, Emma, George or Lewis in the voice selector on the card. The app uses the local Sherpa-ONNX
-Python runtime and the `kokoro-multi-lang-v1_0` model bundle. Piper remains
-available without this setup.
+- **No voice appears:** put the model and matching configuration in the app's `models` folder, then restart. Linux uses `~/.local/share/com.ayakashi.readingassistant/models` by default. Windows uses `%APPDATA%\com.ayakashi.readingassistant\models`.
+- **Piper is missing:** install it in the environment shown above. Custom installations can set `PIPER_BIN` and `PIPER_MODEL_PATH` before first launch. Existing settings are retained.
+- **Screen capture fails:** check the OCR tools and English data. On Windows, verify Tesseract is installed. On Linux, verify the session uses Wayland and the capture tools are available.
+- **Shortcut does nothing:** ensure the background app is running and the shortcut is not already assigned to another application.
+- **Audio cache:** synthesized chunks are cached locally in `speech-cache` under the app data directory, capped at approximately 256 MiB. Stop the app before deleting this folder to clear it. Playback speed does not require regenerating speech.
 
-Install a compatible Python environment and Sherpa-ONNX, for example with uv.
-
-```sh
-uv venv --python 3.12 ~/.local/share/kokoro-venv
-uv pip install --python ~/.local/share/kokoro-venv/bin/python sherpa-onnx
-```
-
-Download and extract the model separately. It is several hundred megabytes and
-must stay outside Git and the application package.
-
-```sh
-mkdir -p ~/.local/share/com.ayakashi.readingassistant/models
-curl -fL -o /tmp/kokoro-multi-lang-v1_0.tar.bz2 \
-  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
-tar -xjf /tmp/kokoro-multi-lang-v1_0.tar.bz2 \
-  -C ~/.local/share/com.ayakashi.readingassistant/models
-```
-
-Choose any **Kokoro** voice from the card’s voice selector. The default paths above are used automatically.
-The model and runtime are used offline after installation. See the
-[Sherpa-ONNX model documentation](https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_0.html)
-for samples and speaker IDs.
+Voice models have their own licenses. Review the model cards before redistribution. Keep ONNX files outside Git and application packages.
