@@ -1,0 +1,930 @@
+import WaveformArtwork from "@/components/player/waveform-artwork";
+import { clamp, formatTime } from "@/lib/format";
+import { decodeWavPcm, PcmSpectrumAnalyzer, type SpectrumSource } from "@/lib/pcm-spectrum";
+import { invoke } from "@tauri-apps/api/core";
+import {
+    Check,
+    ChevronDown,
+    ChevronUp,
+    Download,
+    Gauge,
+    Highlighter,
+    Loader2,
+    Pause,
+    Play,
+    Repeat,
+    RotateCcw,
+    ScanText,
+    SkipBack,
+    SkipForward,
+    Square,
+    Volume1,
+    Volume2,
+    VolumeX,
+    X,
+} from "lucide-react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const INITIAL_VOLUME = 0.85;
+
+// Convex, raised surfaces ("bump towards you" depth shadows).
+const RAISED_ICON_CLASS =
+    "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#3c3c3c] bg-[linear-gradient(180deg,#ffffff_0%,#f0f0ed_100%)] shadow-[0_5px_11px_-2px_rgba(0,0,0,0.18),0_2px_4px_rgba(0,0,0,0.10),inset_0_1.5px_0_#ffffff,inset_0_-1.5px_2px_rgba(0,0,0,0.06)] transition-all duration-150 select-none hover:-translate-y-[1px] hover:text-[#121212] hover:shadow-[0_8px_16px_-3px_rgba(0,0,0,0.22),0_3px_6px_rgba(0,0,0,0.12),inset_0_1.5px_0_#ffffff] active:translate-y-[0.5px] active:shadow-[0_1px_3px_rgba(0,0,0,0.2),inset_0_2px_4px_rgba(0,0,0,0.12)] disabled:cursor-default disabled:opacity-35 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#eb5f2f]/70";
+
+const PLAY_CIRCLE_CLASS =
+    "flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#222222] bg-[radial-gradient(circle_at_50%_25%,#ffffff_0%,#f7f7f5_60%,#e8e8e3_100%)] shadow-[0_7px_16px_rgba(0,0,0,0.4),0_2px_5px_rgba(0,0,0,0.3),inset_0_2px_1px_#ffffff,inset_0_-2px_4px_rgba(0,0,0,0.1)] transition-all duration-150 select-none hover:-translate-y-[1px] hover:shadow-[0_10px_20px_rgba(0,0,0,0.44),0_3px_6px_rgba(0,0,0,0.32),inset_0_2px_1px_#ffffff] active:translate-y-[1px] active:shadow-[0_2px_5px_rgba(0,0,0,0.35),inset_0_2px_4px_rgba(0,0,0,0.14)] disabled:cursor-default disabled:opacity-45 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80";
+
+const PILL_STYLE: CSSProperties = {
+    background: "linear-gradient(180deg, #303030 0%, #242424 55%, #1c1c1c 100%)",
+    boxShadow: "0 16px 30px -10px rgba(0,0,0,0.5), 0 6px 14px -4px rgba(0,0,0,0.35), 0 2px 4px rgba(0,0,0,0.22), inset 0 1.5px 1px rgba(255,255,255,0.16), inset 0 -2px 4px rgba(0,0,0,0.5)",
+};
+
+const CARD_STYLE: CSSProperties = {
+    boxShadow: "0 32px 64px -20px rgba(0,0,0,0.85), 0 14px 28px -10px rgba(0,0,0,0.6), 0 3px 8px rgba(0,0,0,0.35), inset 0 1.5px 0 rgba(255,255,255,1)",
+};
+
+export type PlaybackActivity = "idle" | "playing" | "paused" | "ended";
+
+export interface PlayerTrack {
+    id: string;
+    title: string;
+    subtitle: string;
+    src: string;
+}
+
+export interface AudioPlayerHandle {
+    play: () => void;
+    pause: () => void;
+    togglePlay: () => void;
+    stop: () => void;
+    restart: () => void;
+}
+
+export interface AudioPlayerProps {
+    tracks: PlayerTrack[];
+    currentIndex: number;
+    onSelectTrack: (index: number) => void;
+    defaultSpeed?: number;
+    onPlaybackActivity?: (activity: PlaybackActivity) => void;
+    /** Exact application state label (Idle, Playing, Paused, Generating speech, etc.). */
+    statusLabel?: string;
+    text?: string;
+    onTextChange?: (value: string) => void;
+    onReadText?: (value: string) => void;
+    onReadSelection?: () => void;
+    onCaptureScreen?: () => void;
+    isBusy?: boolean;
+    onCancelBusy?: () => void;
+    compact?: boolean;
+    textOpen?: boolean;
+    onTextOpenChange?: (open: boolean) => void;
+}
+
+function parseInvokeError(err: unknown): string {
+    if (typeof err === "string") return err;
+    if (err && typeof err === "object" && "message" in err) return String((err as { message: unknown }).message);
+    return "Could not save audio file.";
+}
+
+const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function AudioPlayer(
+    {
+        tracks,
+        currentIndex,
+        onSelectTrack,
+        defaultSpeed = 1,
+        onPlaybackActivity,
+        statusLabel,
+        text = "",
+        onTextChange,
+        onReadText,
+        onReadSelection,
+        onCaptureScreen,
+        isBusy = false,
+        onCancelBusy,
+        compact = false,
+        textOpen: textOpenProp,
+        onTextOpenChange,
+    },
+    ref,
+) {
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    const seekTrackRef = useRef<HTMLDivElement | null>(null);
+    const volumeControlRef = useRef<HTMLDivElement | null>(null);
+    const isScrubbingRef = useRef(false);
+    const lastAudibleVolumeRef = useRef(INITIAL_VOLUME);
+    const explicitStopRef = useRef(false);
+    const expectedSrcRef = useRef("");
+    const loadedTrackIdRef = useRef<string | null>(null);
+    const pcmLoadTokenRef = useRef(0);
+    const downloadTimerRef = useRef<number | null>(null);
+
+    const analyserRef = useRef<SpectrumSource | null>(null);
+    const activityCallbackRef = useRef(onPlaybackActivity);
+    activityCallbackRef.current = onPlaybackActivity;
+
+    const currentTrack = currentIndex >= 0 && currentIndex < tracks.length ? tracks[currentIndex] : null;
+    const hasPrev = currentIndex > 0;
+    const hasNext = currentIndex >= 0 && currentIndex < tracks.length - 1;
+
+    const [isPlaying, setIsPlaying] = useState(false);
+    const [isEnded, setIsEnded] = useState(false);
+    const [isScrubbing, setIsScrubbing] = useState(false);
+    const [currentTime, setCurrentTime] = useState(0);
+    const [duration, setDuration] = useState(0);
+    const [volume, setVolume] = useState(INITIAL_VOLUME);
+    const [isMuted, setIsMuted] = useState(false);
+    const [repeat, setRepeat] = useState(false);
+    const [playbackRate, setPlaybackRate] = useState(() => (PLAYBACK_RATES.includes(defaultSpeed) ? defaultSpeed : clamp(defaultSpeed || 1, 0.5, 2)));
+    const [playbackError, setPlaybackError] = useState<string | null>(null);
+    const [downloadState, setDownloadState] = useState<"idle" | "saving" | "saved">("idle");
+
+    const [internalTextOpen, setInternalTextOpen] = useState(false);
+    const isTextOpen = textOpenProp ?? internalTextOpen;
+    const setTextOpen = useCallback(
+        (next: boolean) => {
+            setInternalTextOpen(next);
+            onTextOpenChange?.(next);
+        },
+        [onTextOpenChange],
+    );
+
+    const emitActivity = useCallback((activity: PlaybackActivity) => {
+        activityCallbackRef.current?.(activity);
+    }, []);
+
+    // Direct <audio> output (no MediaElementSource) keeps WebKitGTK's clock exact;
+    // live EQ bars come from a PCM FFT + RMS analyzer fed by audio.currentTime.
+    const safePlay = useCallback(() => {
+        const audio = audioRef.current;
+        if (!audio || !currentTrack) return;
+        explicitStopRef.current = false;
+        if (audio.ended || (Number.isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.03)) {
+            audio.currentTime = 0;
+        }
+        audio.play().catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === "AbortError") return;
+            setPlaybackError("Audio could not start playing. Check your audio output device and press Play.");
+        });
+    }, [currentTrack]);
+
+    const pausePlayback = useCallback(() => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        audio.pause();
+    }, []);
+
+    const stopPlayback = useCallback(() => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        explicitStopRef.current = true;
+        audio.pause();
+        try {
+            audio.currentTime = 0;
+        } catch {
+            // Ignore if no media is loaded yet.
+        }
+        setCurrentTime(0);
+        setIsPlaying(false);
+        setIsEnded(false);
+        emitActivity("idle");
+    }, [emitActivity]);
+
+    const restartPlayback = useCallback(() => {
+        const audio = audioRef.current;
+        if (!audio || !currentTrack) return;
+        explicitStopRef.current = false;
+        try {
+            audio.currentTime = 0;
+        } catch {
+            // Ignore until metadata is ready.
+        }
+        setCurrentTime(0);
+        setIsEnded(false);
+        audio.play().catch(() => {
+            setPlaybackError("Could not restart audio playback.");
+        });
+    }, [currentTrack]);
+
+    const seekTo = useCallback(
+        (seconds: number) => {
+            const audio = audioRef.current;
+            if (!audio || !currentTrack) return;
+            const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+            if (!dur) return;
+            const target = clamp(seconds, 0, dur);
+            audio.currentTime = target;
+            setCurrentTime(target);
+            if (target < dur - 0.05) setIsEnded(false);
+        },
+        [currentTrack, duration],
+    );
+
+    useImperativeHandle(
+        ref,
+        () => ({
+            play: safePlay,
+            pause: pausePlayback,
+            togglePlay: () => {
+                const audio = audioRef.current;
+                if (!audio || !currentTrack) return;
+                if (audio.paused) safePlay();
+                else pausePlayback();
+            },
+            stop: stopPlayback,
+            restart: restartPlayback,
+        }),
+        [currentTrack, pausePlayback, restartPlayback, safePlay, stopPlayback],
+    );
+
+    // Sync volume / speed / repeat to the underlying element.
+    useEffect(() => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        audio.volume = volume;
+        audio.muted = isMuted;
+    }, [isMuted, volume]);
+
+    useEffect(() => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        audio.playbackRate = playbackRate;
+        audio.preservesPitch = true;
+    }, [playbackRate]);
+
+    // Keep defaultSpeed prop (e.g. updated from Settings) reflected when it changes externally.
+    useEffect(() => {
+        if (Number.isFinite(defaultSpeed) && defaultSpeed >= 0.25 && defaultSpeed <= 4) {
+            setPlaybackRate(defaultSpeed);
+        }
+    }, [defaultSpeed]);
+
+    useEffect(() => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        audio.loop = repeat;
+    }, [repeat]);
+
+    useEffect(() => {
+        return () => {
+            if (downloadTimerRef.current !== null) window.clearTimeout(downloadTimerRef.current);
+        };
+    }, []);
+
+    // Attach real <audio> event listeners once.
+    useEffect(() => {
+        const audio = audioRef.current;
+        if (!audio) return;
+
+        const handleLoadedMetadata = () => {
+            if (Number.isFinite(audio.duration)) setDuration(audio.duration);
+            setCurrentTime(audio.currentTime);
+        };
+        const handleDurationChange = () => {
+            if (Number.isFinite(audio.duration)) setDuration(audio.duration);
+        };
+        const handleTimeUpdate = () => {
+            if (!isScrubbingRef.current) setCurrentTime(audio.currentTime);
+        };
+        const handlePlay = () => {
+            setIsPlaying(true);
+            setIsEnded(false);
+            setPlaybackError(null);
+            emitActivity("playing");
+        };
+        const handlePause = () => {
+            if (audio.ended) return;
+            if (expectedSrcRef.current !== "" && audio.src !== expectedSrcRef.current) return;
+            setIsPlaying(false);
+            emitActivity(explicitStopRef.current ? "idle" : "paused");
+        };
+        const handleEnded = () => {
+            setIsPlaying(false);
+            setIsEnded(true);
+            if (Number.isFinite(audio.duration)) {
+                setCurrentTime(audio.duration);
+            }
+            emitActivity("ended");
+        };
+        const handleVolumeChange = () => {
+            setVolume(audio.volume);
+            setIsMuted(audio.muted);
+            if (audio.volume > 0 && !audio.muted) {
+                lastAudibleVolumeRef.current = audio.volume;
+            }
+        };
+        const handleRateChange = () => setPlaybackRate(audio.playbackRate);
+        const handleError = () => {
+            if (!audio.currentSrc || audio.currentSrc !== expectedSrcRef.current) return;
+            if (audio.error) {
+                setIsPlaying(false);
+                setPlaybackError("Could not decode or play this generated audio.");
+            }
+        };
+
+        audio.addEventListener("loadedmetadata", handleLoadedMetadata);
+        audio.addEventListener("durationchange", handleDurationChange);
+        audio.addEventListener("timeupdate", handleTimeUpdate);
+        audio.addEventListener("play", handlePlay);
+        audio.addEventListener("pause", handlePause);
+        audio.addEventListener("ended", handleEnded);
+        audio.addEventListener("volumechange", handleVolumeChange);
+        audio.addEventListener("ratechange", handleRateChange);
+        audio.addEventListener("error", handleError);
+
+        return () => {
+            audio.removeEventListener("loadedmetadata", handleLoadedMetadata);
+            audio.removeEventListener("durationchange", handleDurationChange);
+            audio.removeEventListener("timeupdate", handleTimeUpdate);
+            audio.removeEventListener("play", handlePlay);
+            audio.removeEventListener("pause", handlePause);
+            audio.removeEventListener("ended", handleEnded);
+            audio.removeEventListener("volumechange", handleVolumeChange);
+            audio.removeEventListener("ratechange", handleRateChange);
+            audio.removeEventListener("error", handleError);
+        };
+    }, [emitActivity]);
+
+    // Load a new selected passage and play it.
+    useEffect(() => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        if (!currentTrack) {
+            loadedTrackIdRef.current = null;
+            expectedSrcRef.current = "";
+            ++pcmLoadTokenRef.current;
+            analyserRef.current = null;
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+            setIsPlaying(false);
+            setCurrentTime(0);
+            setDuration(0);
+            return;
+        }
+        if (loadedTrackIdRef.current === currentTrack.id) return;
+
+        loadedTrackIdRef.current = currentTrack.id;
+        const pcmToken = ++pcmLoadTokenRef.current;
+        // Decode PCM once for the real-time FFT spectrum bars (and exact duration fallback).
+        fetch(currentTrack.src)
+            .then((r) => r.arrayBuffer())
+            .then((buf) => {
+                if (pcmLoadTokenRef.current !== pcmToken) return;
+                const pcm = decodeWavPcm(new Uint8Array(buf));
+                if (!pcm) return;
+                analyserRef.current = new PcmSpectrumAnalyzer(pcm, () => {
+                    const el = audioRef.current;
+                    return el ? el.currentTime : 0;
+                });
+                if (pcm.duration > 0) {
+                    const el = audioRef.current;
+                    if (el && (!Number.isFinite(el.duration) || el.duration <= 0)) setDuration(pcm.duration);
+                }
+            })
+            .catch(() => undefined);
+        expectedSrcRef.current = new URL(currentTrack.src, window.location.href).href;
+        // audio.src getter resolves to the exact same absolute URL string.
+        explicitStopRef.current = false;
+        setPlaybackError(null);
+        setIsEnded(false);
+        setCurrentTime(0);
+        setDuration(0);
+
+        audio.pause();
+        audio.src = currentTrack.src;
+        audio.load();
+        audio.playbackRate = playbackRate;
+        audio.volume = volume;
+        audio.muted = isMuted;
+        audio.play().catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === "AbortError") return;
+            // Autoplay may be deferred by webview policy; keep track ready for Play.
+            emitActivity("paused");
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentTrack?.id]);
+
+    // Smooth progress while playing.
+    useEffect(() => {
+        if (!isPlaying) return;
+        let raf = 0;
+        let lastPaint = 0;
+        const tick = (now: number) => {
+            const audio = audioRef.current;
+            if (audio && !audio.paused) {
+                if (now - lastPaint >= 40) {
+                    lastPaint = now;
+                    if (!isScrubbingRef.current) setCurrentTime(audio.currentTime);
+                }
+                raf = requestAnimationFrame(tick);
+            }
+        };
+        raf = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(raf);
+    }, [isPlaying]);
+
+    // Mouse wheel over the volume control adjusts volume smoothly.
+    useEffect(() => {
+        const el = volumeControlRef.current;
+        if (!el) return;
+        const onWheel = (e: WheelEvent) => {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? 0.05 : -0.05;
+            const next = clamp(volume + delta, 0, 1);
+            setVolume(next);
+            setIsMuted(next === 0);
+        };
+        el.addEventListener("wheel", onWheel, { passive: false });
+        return () => el.removeEventListener("wheel", onWheel);
+    }, [volume]);
+
+    const ratio = duration > 0 ? clamp(currentTime / duration, 0, 1) : 0;
+    const effectiveVolume = isMuted ? 0 : volume;
+
+    const seekFromClientX = (clientX: number) => {
+        const track = seekTrackRef.current;
+        if (!track || duration <= 0) return;
+        const rect = track.getBoundingClientRect();
+        const frac = clamp((clientX - rect.left) / rect.width, 0, 1);
+        seekTo(frac * duration);
+    };
+
+    const handleSeekPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+        if (!currentTrack || duration <= 0) return;
+        e.preventDefault();
+        isScrubbingRef.current = true;
+        setIsScrubbing(true);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        seekFromClientX(e.clientX);
+    };
+    const handleSeekPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+        if (!isScrubbingRef.current) return;
+        seekFromClientX(e.clientX);
+    };
+    const handleSeekPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+        if (!isScrubbingRef.current) return;
+        isScrubbingRef.current = false;
+        setIsScrubbing(false);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+    };
+
+    const handleSeekKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+        if (!currentTrack) return;
+        if (e.key === "ArrowRight") {
+            e.preventDefault();
+            seekTo(currentTime + 5);
+        } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            seekTo(currentTime - 5);
+        } else if (e.key === "Home") {
+            e.preventDefault();
+            seekTo(0);
+        } else if (e.key === "End") {
+            e.preventDefault();
+            seekTo(duration);
+        }
+    };
+
+    const toggleMute = () => {
+        const audio = audioRef.current;
+        const audible = !isMuted && volume > 0;
+        if (audible) {
+            lastAudibleVolumeRef.current = volume;
+            setIsMuted(true);
+            if (audio) audio.muted = true;
+        } else {
+            const restored = volume === 0 ? Math.max(0.4, lastAudibleVolumeRef.current) : volume;
+            setVolume(restored);
+            setIsMuted(false);
+            if (audio) {
+                audio.muted = false;
+                audio.volume = restored;
+            }
+        }
+    };
+
+    const togglePlayButton = () => {
+        const audio = audioRef.current;
+        if (!audio || !currentTrack) return;
+        if (isPlaying && !audio.paused) pausePlayback();
+        else safePlay();
+    };
+
+    const handlePrev = () => {
+        if (!currentTrack) return;
+        if (currentTime < 3 || !hasPrev) {
+            restartPlayback();
+        } else {
+            onSelectTrack(currentIndex - 1);
+        }
+    };
+
+    const handleNext = () => {
+        if (hasNext) {
+            onSelectTrack(currentIndex + 1);
+        } else {
+            restartPlayback();
+        }
+    };
+
+    const cycleSpeed = (e: { shiftKey: boolean }) => {
+        const idx = PLAYBACK_RATES.indexOf(playbackRate);
+        const baseIdx = idx === -1 ? PLAYBACK_RATES.indexOf(1) : idx;
+        const nextIdx = e.shiftKey ? (baseIdx - 1 + PLAYBACK_RATES.length) % PLAYBACK_RATES.length : (baseIdx + 1) % PLAYBACK_RATES.length;
+        setPlaybackRate(PLAYBACK_RATES[nextIdx]);
+    };
+
+    const handleDownload = async () => {
+        if (!currentTrack || downloadState === "saving") return;
+        setDownloadState("saving");
+        try {
+            const res = await fetch(currentTrack.src);
+            if (!res.ok) throw new Error("Could not read the generated audio.");
+            const buf = await res.arrayBuffer();
+            const bytes = Array.from(new Uint8Array(buf));
+            await invoke<string>("save_audio_wav", { bytes, title: currentTrack.title });
+            setDownloadState("saved");
+            if (downloadTimerRef.current !== null) window.clearTimeout(downloadTimerRef.current);
+            downloadTimerRef.current = window.setTimeout(() => {
+                setDownloadState("idle");
+                downloadTimerRef.current = null;
+            }, 1600);
+        } catch (err) {
+            setDownloadState("idle");
+            const msg = parseInvokeError(err);
+            setPlaybackError(msg);
+            void invoke("send_notification", { title: "Download failed", body: msg }).catch(() => undefined);
+        }
+    };
+
+    const VolumeIcon = effectiveVolume === 0 ? VolumeX : effectiveVolume < 0.45 ? Volume1 : Volume2;
+    const resolvedStatusLabel = statusLabel ?? (isPlaying ? "Playing" : currentTrack ? (isEnded ? "Idle" : "Paused") : "Idle");
+    const statusDotColor = isPlaying
+        ? "#eb5f2f"
+        : isBusy || resolvedStatusLabel === "Capturing screen" || resolvedStatusLabel === "Extracting text" || resolvedStatusLabel === "Generating speech"
+          ? "#eb5f2f"
+          : resolvedStatusLabel === "Paused"
+            ? "#e5b454"
+            : resolvedStatusLabel === "Error"
+              ? "#e05244"
+              : "#b0b0aa";
+
+    return (
+        <div
+            className="flex w-full flex-col items-center select-none"
+            data-playing={isPlaying}
+            data-repeat={repeat}
+            data-current-time={currentTime.toFixed(3)}
+            data-duration={duration.toFixed(3)}
+            data-text-open={isTextOpen}
+        >
+            <div className="relative w-full rounded-[28px] bg-[#fbfbf9] px-5 pt-4 pb-2 text-[#262626] ring-1 ring-black/5" style={CARD_STYLE}>
+                {/* Header: title + live status subtitle */}
+                <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                        <div className="truncate text-[18px] leading-6 font-semibold tracking-[-0.02em] text-[#2b2b2b]" title={currentTrack?.title ?? "Audio"}>
+                            {currentTrack?.title ?? "Audio"}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[12px] leading-4 text-[#7f7f7f]" data-state-badge={resolvedStatusLabel}>
+                            <span className={`size-1.5 shrink-0 rounded-full ${isBusy || isPlaying ? "dot-pulse" : ""}`} style={{ backgroundColor: statusDotColor }} />
+                            <span className="shrink-0 font-medium text-[#626262]">{resolvedStatusLabel}</span>
+                            <span className="shrink-0 text-[#b5b5b0]">·</span>
+                            <span className="truncate text-[#8a8a85]" title={playbackError ?? currentTrack?.subtitle ?? "Ready to read"}>
+                                {playbackError ? "Playback error" : isEnded && !isPlaying ? "Finished reading" : (currentTrack?.subtitle ?? "Ready to read")}
+                            </span>
+                        </div>
+                    </div>
+                    {isBusy && onCancelBusy && (
+                        <button
+                            type="button"
+                            onClick={onCancelBusy}
+                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#242424] text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0"
+                            title="Cancel current operation"
+                            aria-label="Cancel ongoing work"
+                        >
+                            <X size={13} strokeWidth={2.4} />
+                        </button>
+                    )}
+                </div>
+
+                {/* Raised dark player pill (reference: #242424 full-round pill, white play circle, EQ bars, time) */}
+                <div className="mt-3.5 flex h-15 items-center gap-3 rounded-full px-3.5" style={PILL_STYLE} data-part="player-pill">
+                    <button
+                        type="button"
+                        className={PLAY_CIRCLE_CLASS}
+                        onClick={togglePlayButton}
+                        disabled={!currentTrack}
+                        title={!currentTrack ? "No passage loaded yet" : isPlaying ? "Pause (Space)" : isEnded ? "Play again" : "Play (Space)"}
+                        aria-label={isPlaying ? "Pause" : isEnded ? "Replay" : "Play"}
+                        data-part="play-button"
+                    >
+                        {isPlaying ? <Pause size={15} fill="currentColor" strokeWidth={0} /> : <Play size={16} fill="currentColor" strokeWidth={0} className="ml-0.5" />}
+                    </button>
+
+                    <div className="h-10 min-w-0 flex-1" aria-label="Voice equalizer">
+                        <WaveformArtwork analyserRef={analyserRef} active={isPlaying} className="h-full w-full" />
+                    </div>
+
+                    <span className="min-w-9 shrink-0 text-right text-[12.5px] font-medium text-[#d6d6d6] tabular-nums" title="Total duration" data-part="pill-duration">
+                        {formatTime(duration)}
+                    </span>
+                </div>
+
+                {/* Slim timeline: current time, seek bar, remaining time */}
+                <div className="mt-2.5 flex items-center gap-2.5 px-0.5">
+                    <span className="w-8 shrink-0 text-right text-[11px] text-[#8a8a85] tabular-nums" data-part="current-time">
+                        {formatTime(currentTime)}
+                    </span>
+                    <div
+                        ref={seekTrackRef}
+                        role="slider"
+                        tabIndex={currentTrack ? 0 : -1}
+                        aria-label="Seek timeline"
+                        aria-valuemin={0}
+                        aria-valuemax={Math.round(duration)}
+                        aria-valuenow={Math.round(currentTime)}
+                        title={currentTrack ? "Click or drag to seek (arrow keys ±5s)" : "Generate speech to enable seeking"}
+                        className={`group relative flex h-5 flex-1 items-center rounded-full focus-visible:ring-2 focus-visible:ring-[#eb5f2f]/60 focus-visible:outline-none ${
+                            currentTrack ? "cursor-pointer" : "cursor-default"
+                        }`}
+                        onPointerDown={handleSeekPointerDown}
+                        onPointerMove={handleSeekPointerMove}
+                        onPointerUp={handleSeekPointerUp}
+                        onPointerCancel={handleSeekPointerUp}
+                        onKeyDown={handleSeekKeyDown}
+                    >
+                        <div className="relative h-1.25 w-full rounded-full bg-[#e2e2dd] shadow-[inset_0_1px_2px_rgba(0,0,0,0.14)]">
+                            <div className="absolute inset-y-0 left-0 rounded-full bg-[#2c2c2c]" style={{ width: `${ratio * 100}%` }} data-progress={ratio.toFixed(3)} />
+                            {/* Raised knob that bumps above the card surface */}
+                            <div
+                                className={`absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle_at_50%_30%,#ffffff_0%,#ecece8_100%)] shadow-[0_2px_5px_rgba(0,0,0,0.35),0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_#ffffff] ring-1 ring-black/10 transition-transform ${
+                                    isScrubbing ? "scale-125" : "scale-100"
+                                }`}
+                                style={{ left: `${ratio * 100}%` }}
+                            />
+                        </div>
+                    </div>
+                    <span className="w-9 shrink-0 text-[11px] text-[#8a8a85] tabular-nums" title="Total duration" data-part="total-time">
+                        {formatTime(duration)}
+                    </span>
+                </div>
+
+                {/* Bottom row: transport icon buttons (left) and minimal utility icons (right) */}
+                <div className="mt-2 flex items-center justify-between gap-2 px-0.5">
+                    <div className="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            className={RAISED_ICON_CLASS}
+                            onClick={handlePrev}
+                            disabled={!currentTrack}
+                            title="Previous passage (restarts current if under 3s in)"
+                            aria-label="Previous"
+                        >
+                            <SkipBack size={13} strokeWidth={2.2} fill="currentColor" />
+                        </button>
+                        <button type="button" className={RAISED_ICON_CLASS} onClick={restartPlayback} disabled={!currentTrack} title="Restart current passage from beginning" aria-label="Restart">
+                            <RotateCcw size={13} strokeWidth={2.2} />
+                        </button>
+                        <button type="button" className={RAISED_ICON_CLASS} onClick={stopPlayback} disabled={!currentTrack} title="Stop playback and return to start" aria-label="Stop">
+                            <Square size={10} strokeWidth={0} fill="currentColor" />
+                        </button>
+                        <button
+                            type="button"
+                            className={RAISED_ICON_CLASS}
+                            onClick={handleNext}
+                            disabled={!currentTrack}
+                            title={hasNext ? "Next passage in this session" : "Restart current passage"}
+                            aria-label="Next"
+                        >
+                            <SkipForward size={13} strokeWidth={2.2} fill="currentColor" />
+                        </button>
+                        <button
+                            type="button"
+                            className={`${RAISED_ICON_CLASS} ${repeat ? "text-[#eb5f2f]!" : ""}`}
+                            onClick={() => setRepeat((r) => !r)}
+                            title={repeat ? "Repeat is ON — click to turn off" : "Repeat current passage"}
+                            aria-label="Repeat"
+                            aria-pressed={repeat}
+                        >
+                            <Repeat size={13} strokeWidth={2.2} />
+                        </button>
+
+                        {/* Volume icon (click mutes/unmutes; hover reveals slim volume slider) */}
+                        <div ref={volumeControlRef} className="group relative">
+                            <button
+                                type="button"
+                                className={RAISED_ICON_CLASS}
+                                onClick={toggleMute}
+                                title={effectiveVolume === 0 ? "Unmute (hover for volume slider)" : `Mute (volume ${Math.round(effectiveVolume * 100)}% — hover to adjust)`}
+                                aria-label={effectiveVolume === 0 ? "Unmute" : "Mute"}
+                            >
+                                <VolumeIcon size={14} strokeWidth={2} />
+                            </button>
+                            <div className="pointer-events-none absolute bottom-9 left-1/2 z-20 -translate-x-1/2 opacity-0 transition-all duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+                                <div className="flex items-center gap-2 rounded-full bg-[#242424] px-3 py-2 shadow-[0_10px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.12)]">
+                                    <input
+                                        type="range"
+                                        min={0}
+                                        max={1}
+                                        step={0.02}
+                                        value={effectiveVolume}
+                                        aria-label="Volume level"
+                                        onChange={(e) => {
+                                            const next = clamp(Number(e.target.value), 0, 1);
+                                            setVolume(next);
+                                            setIsMuted(next === 0);
+                                        }}
+                                        className="h-1 w-20 cursor-pointer accent-[#eb5f2f]"
+                                    />
+                                    <span className="w-7 text-right text-[10px] text-[#d4d4d4] tabular-nums">{Math.round(effectiveVolume * 100)}%</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                        {/* Speed as icon-only (click cycles, Shift-click slower) */}
+                        <button
+                            type="button"
+                            className={`${RAISED_ICON_CLASS} ${playbackRate !== 1 ? "text-[#eb5f2f]!" : ""}`}
+                            onClick={cycleSpeed}
+                            disabled={!currentTrack}
+                            title={`Speed: ${playbackRate}× — click to change, Shift-click for slower`}
+                            aria-label="Playback speed"
+                            data-speed={playbackRate}
+                        >
+                            <Gauge size={15} strokeWidth={2} />
+                        </button>
+
+                        {/* Download as icon-only */}
+                        <button
+                            type="button"
+                            className={`${RAISED_ICON_CLASS} ${downloadState === "saved" ? "text-emerald-600!" : ""}`}
+                            onClick={() => void handleDownload()}
+                            disabled={!currentTrack || downloadState === "saving"}
+                            title={downloadState === "saved" ? "Saved to Downloads" : "Download WAV audio"}
+                            aria-label="Download audio"
+                        >
+                            {downloadState === "saving" ? (
+                                <Loader2 size={14} className="animate-spin" />
+                            ) : downloadState === "saved" ? (
+                                <Check size={14} strokeWidth={2.4} />
+                            ) : (
+                                <Download size={14} strokeWidth={2} />
+                            )}
+                        </button>
+                    </div>
+                </div>
+
+                {playbackError && (
+                    <p className="mt-2 text-[11px] leading-snug text-[#c53b2c]" role="status">
+                        {playbackError}
+                    </p>
+                )}
+
+                {/* Collapsible text section: hidden initially, opens UPWARDS above the bottom chevron */}
+                <div
+                    hidden={compact && !isTextOpen}
+                    style={compact && !isTextOpen ? { display: "none" } : undefined}
+                    className={`grid ${compact ? "" : "transition-[grid-template-rows,opacity,margin] duration-300 ease-out"} ${isTextOpen ? "mt-3 grid-rows-[1fr] opacity-100" : "mt-0 grid-rows-[0fr] opacity-0"}`}
+                    aria-hidden={!isTextOpen}
+                    data-part="text-drawer"
+                >
+                    <div className="min-h-0 overflow-hidden">
+                        <div
+                            className={`rounded-2xl bg-[#f3f3ef] p-2.5 shadow-[0_10px_22px_-6px_rgba(0,0,0,0.2),0_3px_6px_rgba(0,0,0,0.1),inset_0_1.5px_0_#ffffff] ${compact ? "" : "transition-transform duration-300"} ${
+                                isTextOpen ? "translate-y-0" : "translate-y-4"
+                            }`}
+                        >
+                            <textarea
+                                value={text}
+                                rows={3}
+                                tabIndex={isTextOpen ? 0 : -1}
+                                onChange={(e) => onTextChange?.(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                                        e.preventDefault();
+                                        if (text.trim().length > 0) onReadText?.(text);
+                                    }
+                                }}
+                                placeholder="Text to read appears here — edit if needed…"
+                                aria-label="Passage text to read"
+                                spellCheck
+                                className="block max-h-36 min-h-17 w-full resize-none rounded-xl bg-white px-3 py-2 text-[12.5px] leading-normal text-[#2b2b2b] shadow-[0_5px_12px_-3px_rgba(0,0,0,0.14),0_1px_3px_rgba(0,0,0,0.08),inset_0_1px_0_#ffffff] ring-1 ring-black/6 outline-none select-text placeholder:text-[#a5a5a0] focus:ring-[#eb5f2f]/50"
+                            />
+
+                            <div className="mt-2 flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                    <span className="shrink-0 text-[10px] text-[#8c8c86] tabular-nums">{text.length} chars</span>
+                                    {tracks.length > 1 && (
+                                        <div className="ml-1 flex items-center gap-1" aria-label="Session passages">
+                                            {tracks.slice(-6).map((track, offset) => {
+                                                const idx = tracks.length - Math.min(tracks.length, 6) + offset;
+                                                const active = idx === currentIndex;
+                                                return (
+                                                    <button
+                                                        key={track.id}
+                                                        type="button"
+                                                        tabIndex={isTextOpen ? 0 : -1}
+                                                        onClick={() => onSelectTrack(idx)}
+                                                        title={track.title}
+                                                        className={`flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-full px-1 text-[10px] font-medium tabular-nums transition-colors ${
+                                                            active ? "bg-[#242424] text-white" : "bg-white/80 text-[#777] shadow-[0_1px_2px_rgba(0,0,0,0.12)] hover:text-[#222]"
+                                                        }`}
+                                                    >
+                                                        {idx + 1}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                    {onReadSelection && (
+                                        <button
+                                            type="button"
+                                            tabIndex={isTextOpen ? 0 : -1}
+                                            onClick={onReadSelection}
+                                            disabled={isBusy}
+                                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-white text-[#4a4a4a] shadow-[0_3px_7px_-1px_rgba(0,0,0,0.16),inset_0_1px_0_#ffffff] ring-1 ring-black/5 transition-all hover:-translate-y-px hover:text-[#111] disabled:opacity-40"
+                                            title="Read highlighted text without copying"
+                                            aria-label="Drawer read selection"
+                                        >
+                                            <Highlighter size={12} />
+                                        </button>
+                                    )}
+                                    {onCaptureScreen && (
+                                        <button
+                                            type="button"
+                                            tabIndex={isTextOpen ? 0 : -1}
+                                            onClick={onCaptureScreen}
+                                            disabled={isBusy}
+                                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-white text-[#4a4a4a] shadow-[0_3px_7px_-1px_rgba(0,0,0,0.16),inset_0_1px_0_#ffffff] ring-1 ring-black/5 transition-all hover:-translate-y-px hover:text-[#111] disabled:opacity-40"
+                                            title="Capture screen region (OCR)"
+                                            aria-label="Drawer capture screen"
+                                        >
+                                            <ScanText size={13} />
+                                        </button>
+                                    )}
+                                    {isBusy && onCancelBusy ? (
+                                        <button
+                                            type="button"
+                                            tabIndex={isTextOpen ? 0 : -1}
+                                            onClick={onCancelBusy}
+                                            className="flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[#3a3a3a] px-2.5 text-[11px] font-medium text-white shadow-[0_4px_10px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.15)]"
+                                            title="Cancel ongoing work"
+                                        >
+                                            <Loader2 size={11} className="animate-spin" />
+                                            Cancel
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            tabIndex={isTextOpen ? 0 : -1}
+                                            onClick={() => onReadText?.(text)}
+                                            disabled={text.trim().length === 0 || !onReadText}
+                                            className="flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[linear-gradient(180deg,#343434_0%,#1f1f1f_100%)] px-3 text-[11px] font-semibold text-white shadow-[0_5px_12px_-2px_rgba(0,0,0,0.35),0_2px_4px_rgba(0,0,0,0.2),inset_0_1px_0_rgba(255,255,255,0.2)] transition-all hover:-translate-y-px active:translate-y-0 disabled:opacity-35 disabled:hover:translate-y-0"
+                                            title="Generate speech and read this text (Enter)"
+                                            aria-label="Read text"
+                                        >
+                                            <Play size={10} fill="currentColor" strokeWidth={0} />
+                                            Read
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Bottom chevron handle: opens the input section upwards, closes it back down */}
+                <div className="mt-1.5 flex h-6 items-center justify-center">
+                    <button
+                        type="button"
+                        onClick={() => setTextOpen(!isTextOpen)}
+                        aria-expanded={isTextOpen}
+                        aria-label={isTextOpen ? "Hide text input" : "Show text input"}
+                        title={isTextOpen ? "Hide text input" : "Show text to read"}
+                        className="flex h-5 w-14 cursor-pointer items-center justify-center rounded-full bg-white text-[#8f8f88] shadow-[0_3px_7px_-1px_rgba(0,0,0,0.14),0_1px_2px_rgba(0,0,0,0.08),inset_0_1px_0_#ffffff] ring-1 ring-black/5 transition-all hover:translate-y-[-0.5px] hover:text-[#2b2b2b] active:translate-y-0"
+                        data-part="text-chevron"
+                    >
+                        {isTextOpen ? <ChevronDown size={14} strokeWidth={2.2} /> : <ChevronUp size={14} strokeWidth={2.2} />}
+                    </button>
+                </div>
+            </div>
+
+            {/* Screen-reader live status */}
+            <span className="sr-only" aria-live="polite">
+                {currentTrack ? `${isPlaying ? "Playing" : "Paused"}: ${currentTrack.title}` : "Player idle"}
+            </span>
+
+            <audio ref={audioRef} preload="auto" hidden style={{ display: "none" }} />
+        </div>
+    );
+});
+
+export default AudioPlayer;

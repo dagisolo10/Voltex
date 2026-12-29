@@ -1,5 +1,5 @@
 {
-    "name": "screen-mirror",
+    "name": "reading-assistant",
     "private": true,
     "version": "0.1.0",
     "type": "module",
@@ -8,7 +8,10 @@
         "tauri": "tauri",
         "preview": "vite preview",
         "build": "tsc && vite build",
-        "format": "prettier --write ."
+        "format": "prettier --write .",
+        "finish": "bun bundle && bun pacman",
+        "bundle": "bun run tauri build --bundles pacman",
+        "pacman": "sudo pacman -U /home/ayakashi/Documents/Codex/2026-12-29/referenced-chatgpt-conversation-this-is-an/outputs/reading-assistant-0.1.0-3-x86_64.pkg.tar.zst"
     },
     "dependencies": {
         "@base-ui/react": "^1.10.0",

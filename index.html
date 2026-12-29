@@ -1,14 +1,18 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
     <head>
         <meta charset="UTF-8" />
-        <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+        <link
+            rel="icon"
+            type="image/svg+xml"
+            href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231c1c1c'/%3E%3Cpath d='M8 13v6M12 10v12M16 7v18M20 11v10M24 14v4' stroke='%23eb5f2f' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E"
+        />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Tauri + React + Typescript</title>
+        <title>Reading Assistant</title>
     </head>
 
-    <body>
-        <div class="dark bg-background text-foreground min-h-screen" id="root"></div>
+    <body class="bg-[#050505] text-[#f5f5f5]">
+        <div id="root" class="h-full w-full"></div>
         <script type="module" src="/src/app/main.tsx"></script>
     </body>
 </html>

@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Piper TTS model files (large local binary assets)
+/models/*.onnx
+/models/*.onnx.json
