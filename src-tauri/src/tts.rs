@@ -92,6 +92,7 @@ pub enum TtsError {
     #[error(
         "Piper at {0} is not executable. Run `chmod +x` on it or point Settings to a valid Piper binary."
     )]
+    #[cfg(unix)]
     PiperNotExecutable(String),
 
     #[error(
@@ -245,6 +246,8 @@ pub async fn synthesize(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     let mut child = command.spawn().map_err(|e| {
         let _ = std::fs::remove_file(&output_path);
         TtsError::Spawn(e.to_string())
@@ -380,7 +383,7 @@ mod tests {
     }
 
     fn default_piper() -> PathBuf {
-        PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share/piper-venv/bin/piper")
+        crate::settings::default_piper_bin(&crate::settings::home_directory())
     }
 
     fn temp_dir(label: &str) -> PathBuf {
@@ -428,7 +431,10 @@ mod tests {
 
     #[tokio::test]
     async fn reports_missing_model() {
-        let cfg = TtsConfig::new(default_piper(), PathBuf::from("/nonexistent/voice.onnx"));
+        let cfg = TtsConfig::new(
+            std::env::current_exe().unwrap(),
+            PathBuf::from("/nonexistent/voice.onnx"),
+        );
         let err = synthesize("Hello", &temp_dir("missing-model"), &cfg)
             .await
             .unwrap_err();
@@ -440,7 +446,7 @@ mod tests {
         let dir = temp_dir("missing-cfg");
         let model = dir.join("fake.onnx");
         std::fs::write(&model, b"fake").unwrap();
-        let cfg = TtsConfig::new(default_piper(), model);
+        let cfg = TtsConfig::new(std::env::current_exe().unwrap(), model);
         let err = synthesize("Hello", &dir, &cfg).await.unwrap_err();
         assert!(err.to_string().contains("Voice model config was not found"));
         let _ = std::fs::remove_dir_all(dir);

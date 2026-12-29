@@ -11,11 +11,14 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 const SLURP_TIMEOUT: Duration = Duration::from_secs(180);
+#[cfg(not(windows))]
 const GRIM_TIMEOUT: Duration = Duration::from_secs(20);
 const TESSERACT_TIMEOUT: Duration = Duration::from_secs(30);
 const PACMAN_OCR_HINT: &str =
     "Install with: sudo pacman -S slurp grim tesseract tesseract-data-eng";
+#[cfg(not(windows))]
 const PACMAN_SELECTION_HINT: &str = "Install with: sudo pacman -S wl-clipboard";
+#[cfg(not(windows))]
 const SELECTION_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,22 +78,31 @@ pub fn is_executable(path: &Path) -> bool {
 
 /// Locate a binary on PATH and standard system locations, independent of CWD or launch method.
 pub fn find_program(name: &str) -> Option<PathBuf> {
-    if name.contains('/') {
-        let p = PathBuf::from(name);
-        return if is_executable(&p) { Some(p) } else { None };
+    let path = Path::new(name);
+    if path.is_absolute() || path.components().count() > 1 {
+        return is_executable(path).then(|| path.to_path_buf());
     }
-
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(path_env) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path_env));
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    {
+        for fallback in ["/usr/local/bin", "/usr/bin", "/bin"] {
+            dirs.push(PathBuf::from(fallback));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join(".local/bin"));
+        }
     }
-    for fallback in ["/usr/local/bin", "/usr/bin", "/bin"] {
-        dirs.push(PathBuf::from(fallback));
+    #[cfg(windows)]
+    {
+        if let Some(root) = std::env::var_os("ProgramFiles") {
+            dirs.push(PathBuf::from(root).join("Tesseract-OCR"));
+        }
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            dirs.push(PathBuf::from(root).join("System32/WindowsPowerShell/v1.0"));
+        }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/bin"));
-    }
-
     let mut seen = HashSet::new();
     for dir in dirs {
         if !seen.insert(dir.clone()) {
@@ -100,10 +112,18 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         if is_executable(&candidate) {
             return Some(candidate);
         }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{name}.exe"));
+            if is_executable(&exe) {
+                return Some(exe);
+            }
+        }
     }
     None
 }
 
+#[cfg(not(windows))]
 fn wayland_available() -> (bool, String) {
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
     let has_socket_env = std::env::var_os("WAYLAND_SOCKET").is_some();
@@ -138,7 +158,10 @@ fn wayland_available() -> (bool, String) {
 }
 
 async fn run_output(program: &Path, args: &[&str], timeout: Duration) -> io::Result<Output> {
-    let fut = Command::new(program)
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let fut = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -209,101 +232,155 @@ pub async fn check_dependencies(piper_bin: &str, model_path: &str) -> Dependenci
         detail: model_detail,
     });
 
-    // Wayland + OCR tools
-    let (wayland_ok, wayland_detail) = wayland_available();
-    items.push(DependencyItem {
-        key: "wayland".to_string(),
-        label: "Wayland session".to_string(),
-        ok: wayland_ok,
-        detail: wayland_detail,
-    });
-
-    for (key, label, bin, hint_extra) in [
-        (
-            "slurp",
-            "slurp (region select)",
-            "slurp",
-            "Install with: sudo pacman -S slurp",
-        ),
-        (
-            "grim",
-            "grim (capture)",
-            "grim",
-            "Install with: sudo pacman -S grim",
-        ),
-        ("tesseract", "Tesseract OCR", "tesseract", PACMAN_OCR_HINT),
-        (
-            "wl-paste",
-            "wl-paste (read selected text)",
-            "wl-paste",
-            PACMAN_SELECTION_HINT,
-        ),
-    ] {
-        let found = find_program(bin);
-        let (ok, detail) = if let Some(path) = &found {
-            if key == "tesseract" {
-                match run_output(path, &["--list-langs"], Duration::from_secs(6)).await {
-                    Ok(out) if out.status.success() => {
-                        let langs = String::from_utf8_lossy(&out.stdout);
-                        let has_eng = langs.lines().any(|l| l.trim() == "eng");
-                        if has_eng {
-                            (
-                                true,
-                                format!("{} ({})", path.display(), "English 'eng' data installed"),
-                            )
-                        } else {
-                            (
-                                false,
-                                format!(
-                                    "Tesseract found, but English language data 'eng' is missing. Install tesseract-data-eng: sudo pacman -S tesseract-data-eng"
-                                ),
-                            )
-                        }
-                    }
-                    _ => (
-                        false,
-                        format!(
-                            "Tesseract at {} failed to list languages. {hint_extra}",
-                            path.display()
-                        ),
-                    ),
-                }
-            } else {
-                (true, format!("Found at {}", path.display()))
-            }
+    #[cfg(windows)]
+    {
+        let tesseract = find_program("tesseract");
+        let ocr_ok = if let Some(path) = &tesseract {
+            run_output(path, &["--list-langs"], Duration::from_secs(8))
+                .await
+                .map(|out| {
+                    out.status.success()
+                        && String::from_utf8_lossy(&out.stdout)
+                            .lines()
+                            .any(|l| l.trim() == "eng")
+                })
+                .unwrap_or(false)
         } else {
-            (
-                false,
-                format!("{label} was not found on PATH or /usr/bin. {hint_extra}"),
-            )
+            false
         };
+        let powershell = find_program("powershell").is_some();
         items.push(DependencyItem {
-            key: key.to_string(),
-            label: label.to_string(),
-            ok,
-            detail,
+            key: "windows-desktop".into(),
+            label: "Windows desktop capture".into(),
+            ok: powershell,
+            detail: if powershell {
+                "Windows PowerShell available".into()
+            } else {
+                "Windows PowerShell is required for screen selection.".into()
+            },
         });
+        items.push(DependencyItem {
+            key: "tesseract".into(),
+            label: "Tesseract OCR".into(),
+            ok: ocr_ok,
+            detail: if ocr_ok {
+                "Tesseract with English data is ready.".into()
+            } else {
+                "Install Tesseract OCR with English language data.".into()
+            },
+        });
+        let speech_ready = piper_ok && model_ok;
+        let capture_ready = powershell && ocr_ok;
+        return DependenciesReport {
+            items,
+            speech_ready,
+            capture_ready,
+            all_ready: speech_ready && capture_ready,
+        };
     }
 
-    let speech_ready = items
-        .iter()
-        .filter(|i| i.key == "piper" || i.key == "model")
-        .all(|i| i.ok);
-    let capture_ready = items
-        .iter()
-        .filter(|i| {
-            matches!(
-                i.key.as_str(),
-                "wayland" | "slurp" | "grim" | "tesseract" | "wl-paste"
-            )
-        })
-        .all(|i| i.ok);
+    #[cfg(not(windows))]
+    {
+        // Wayland + OCR tools
+        let (wayland_ok, wayland_detail) = wayland_available();
+        items.push(DependencyItem {
+            key: "wayland".to_string(),
+            label: "Wayland session".to_string(),
+            ok: wayland_ok,
+            detail: wayland_detail,
+        });
 
-    DependenciesReport {
-        all_ready: speech_ready && capture_ready,
-        speech_ready,
-        capture_ready,
-        items,
+        for (key, label, bin, hint_extra) in [
+            (
+                "slurp",
+                "slurp (region select)",
+                "slurp",
+                "Install with: sudo pacman -S slurp",
+            ),
+            (
+                "grim",
+                "grim (capture)",
+                "grim",
+                "Install with: sudo pacman -S grim",
+            ),
+            ("tesseract", "Tesseract OCR", "tesseract", PACMAN_OCR_HINT),
+            (
+                "wl-paste",
+                "wl-paste (read selected text)",
+                "wl-paste",
+                PACMAN_SELECTION_HINT,
+            ),
+        ] {
+            let found = find_program(bin);
+            let (ok, detail) = if let Some(path) = &found {
+                if key == "tesseract" {
+                    match run_output(path, &["--list-langs"], Duration::from_secs(6)).await {
+                        Ok(out) if out.status.success() => {
+                            let langs = String::from_utf8_lossy(&out.stdout);
+                            let has_eng = langs.lines().any(|l| l.trim() == "eng");
+                            if has_eng {
+                                (
+                                    true,
+                                    format!(
+                                        "{} ({})",
+                                        path.display(),
+                                        "English 'eng' data installed"
+                                    ),
+                                )
+                            } else {
+                                (
+                                    false,
+                                    format!(
+                                        "Tesseract found, but English language data 'eng' is missing. Install tesseract-data-eng: sudo pacman -S tesseract-data-eng"
+                                    ),
+                                )
+                            }
+                        }
+                        _ => (
+                            false,
+                            format!(
+                                "Tesseract at {} failed to list languages. {hint_extra}",
+                                path.display()
+                            ),
+                        ),
+                    }
+                } else {
+                    (true, format!("Found at {}", path.display()))
+                }
+            } else {
+                (
+                    false,
+                    format!("{label} was not found on PATH or /usr/bin. {hint_extra}"),
+                )
+            };
+            items.push(DependencyItem {
+                key: key.to_string(),
+                label: label.to_string(),
+                ok,
+                detail,
+            });
+        }
+
+        let speech_ready = items
+            .iter()
+            .filter(|i| i.key == "piper" || i.key == "model")
+            .all(|i| i.ok);
+        let capture_ready = items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.key.as_str(),
+                    "wayland" | "slurp" | "grim" | "tesseract" | "wl-paste"
+                )
+            })
+            .all(|i| i.ok);
+
+        DependenciesReport {
+            all_ready: speech_ready && capture_ready,
+            speech_ready,
+            capture_ready,
+            items,
+        }
     }
 }
 
@@ -349,12 +426,24 @@ fn parse_selection_text(raw_bytes: &[u8]) -> Option<String> {
 /// it never sends Ctrl+C, never touches the CLIPBOARD buffer, and works even after
 /// Reading Assistant takes focus. Returns `Ok(None)` when nothing text-like is selected.
 pub async fn read_primary_selection() -> Result<Option<String>, CommandError> {
-    let (wayland_ok, wayland_msg) = wayland_available();
-    if !wayland_ok {
-        return Err(CommandError::new("wayland_unavailable", wayland_msg));
+    #[cfg(windows)]
+    {
+        let output = windows_script(
+            include_str!("windows-selection.ps1"),
+            Duration::from_secs(10),
+        )
+        .await?;
+        return Ok(parse_selection_text(&output.stdout));
     }
 
-    let wl_paste = find_program("wl-paste").ok_or_else(|| {
+    #[cfg(not(windows))]
+    {
+        let (wayland_ok, wayland_msg) = wayland_available();
+        if !wayland_ok {
+            return Err(CommandError::new("wayland_unavailable", wayland_msg));
+        }
+
+        let wl_paste = find_program("wl-paste").ok_or_else(|| {
         CommandError::new(
             "missing_dependency",
             format!(
@@ -363,31 +452,33 @@ pub async fn read_primary_selection() -> Result<Option<String>, CommandError> {
         )
     })?;
 
-    let out = run_output(&wl_paste, &["--primary", "--no-newline"], SELECTION_TIMEOUT)
-        .await
-        .map_err(|e| {
-            CommandError::new(
+        let out = run_output(&wl_paste, &["--primary", "--no-newline"], SELECTION_TIMEOUT)
+            .await
+            .map_err(|e| {
+                CommandError::new(
+                    "selection_failed",
+                    format!("Could not read the current text selection: {e}"),
+                )
+            })?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            // wl-clipboard reports an unowned/empty primary selection as exit 1 on some versions.
+            if stderr.is_empty() || stderr.to_lowercase().contains("no selection") {
+                return Ok(None);
+            }
+            return Err(CommandError::new(
                 "selection_failed",
-                format!("Could not read the current text selection: {e}"),
-            )
-        })?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        // wl-clipboard reports an unowned/empty primary selection as exit 1 on some versions.
-        if stderr.is_empty() || stderr.to_lowercase().contains("no selection") {
-            return Ok(None);
+                format!("wl-paste could not read the selection: {stderr}"),
+            ));
         }
-        return Err(CommandError::new(
-            "selection_failed",
-            format!("wl-paste could not read the selection: {stderr}"),
-        ));
-    }
 
-    Ok(parse_selection_text(&out.stdout))
+        Ok(parse_selection_text(&out.stdout))
+    }
 }
 
 /// Parse slurp's `%x,%y %wx%h` into a canonical integer-only geometry string safe for `grim -g`.
+#[cfg(any(not(windows), test))]
 fn parse_geometry(raw: &str) -> Result<(String, u32, u32), CommandError> {
     let trimmed = raw.trim();
     let mut parts = trimmed.split_whitespace();
@@ -441,20 +532,25 @@ fn parse_geometry(raw: &str) -> Result<(String, u32, u32), CommandError> {
 }
 
 pub async fn capture_and_ocr(app: &AppHandle) -> Result<String, CommandError> {
-    let (wayland_ok, wayland_msg) = wayland_available();
-    if !wayland_ok {
-        return Err(CommandError::new("wayland_unavailable", wayland_msg));
-    }
+    #[cfg(windows)]
+    return windows_capture_and_ocr(app).await;
 
-    let slurp = find_program("slurp").ok_or_else(|| {
-        CommandError::new(
-            "missing_dependency",
-            format!(
-                "`slurp` was not found, so screen regions cannot be selected. {PACMAN_OCR_HINT}"
-            ),
-        )
-    })?;
-    let grim = find_program("grim").ok_or_else(|| {
+    #[cfg(not(windows))]
+    {
+        let (wayland_ok, wayland_msg) = wayland_available();
+        if !wayland_ok {
+            return Err(CommandError::new("wayland_unavailable", wayland_msg));
+        }
+
+        let slurp = find_program("slurp").ok_or_else(|| {
+            CommandError::new(
+                "missing_dependency",
+                format!(
+                    "`slurp` was not found, so screen regions cannot be selected. {PACMAN_OCR_HINT}"
+                ),
+            )
+        })?;
+        let grim = find_program("grim").ok_or_else(|| {
         CommandError::new(
             "missing_dependency",
             format!(
@@ -462,102 +558,111 @@ pub async fn capture_and_ocr(app: &AppHandle) -> Result<String, CommandError> {
             ),
         )
     })?;
-    let tesseract = find_program("tesseract").ok_or_else(|| {
-        CommandError::new(
-            "missing_dependency",
-            format!("`tesseract` was not found for OCR. {PACMAN_OCR_HINT}"),
+        let tesseract = find_program("tesseract").ok_or_else(|| {
+            CommandError::new(
+                "missing_dependency",
+                format!("`tesseract` was not found for OCR. {PACMAN_OCR_HINT}"),
+            )
+        })?;
+
+        // Stage 1: interactive region selection with slurp.
+        let _ = app.emit("capture-stage", "capturing");
+        notify(
+            "Select a region to read",
+            "Drag a rectangle around text on screen. Press Esc to cancel.",
         )
-    })?;
+        .await;
 
-    // Stage 1: interactive region selection with slurp.
-    let _ = app.emit("capture-stage", "capturing");
-    notify(
-        "Select a region to read",
-        "Drag a rectangle around text on screen. Press Esc to cancel.",
-    )
-    .await;
+        let slurp_result = tokio::time::timeout(
+            SLURP_TIMEOUT,
+            Command::new(&slurp)
+                .arg("-f")
+                .arg("%x,%y %wx%h")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
 
-    let slurp_result = tokio::time::timeout(
-        SLURP_TIMEOUT,
-        Command::new(&slurp)
-            .arg("-f")
-            .arg("%x,%y %wx%h")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await;
+        let slurp_output = match slurp_result {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return Err(CommandError::new(
+                    "capture_failed",
+                    format!("Could not launch slurp at {}: {e}", slurp.display()),
+                ));
+            }
+            Err(_) => {
+                return Err(CommandError::new(
+                    "timeout",
+                    "Screen selection timed out after 3 minutes.",
+                ));
+            }
+        };
 
-    let slurp_output = match slurp_result {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => {
+        if !slurp_output.status.success() || slurp_output.stdout.is_empty() {
+            // slurp exits with status 1 when the user presses Escape to cancel.
+            return Err(CommandError::cancelled("Screen selection"));
+        }
+
+        let geom_raw = String::from_utf8_lossy(&slurp_output.stdout);
+        let (geometry, w, h) = parse_geometry(&geom_raw)?;
+        if w < 8 || h < 8 {
+            return Err(CommandError::new(
+                "empty_selection",
+                format!(
+                    "The selected area ({w}×{h}) is too small. Drag a box around a line or paragraph of text."
+                ),
+            ));
+        }
+
+        // Stage 2: capture region with grim (PNG to stdout) and extract text with tesseract.
+        let _ = app.emit("capture-stage", "extracting");
+
+        let grim_out = tokio::time::timeout(
+            GRIM_TIMEOUT,
+            Command::new(&grim)
+                .arg("-g")
+                .arg(&geometry)
+                .arg("-")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| CommandError::new("timeout", "Screen capture (grim) timed out."))?
+        .map_err(|e| CommandError::new("capture_failed", format!("Could not launch grim: {e}")))?;
+
+        if !grim_out.status.success() || grim_out.stdout.len() < 64 {
+            let stderr = String::from_utf8_lossy(&grim_out.stderr);
             return Err(CommandError::new(
                 "capture_failed",
-                format!("Could not launch slurp at {}: {e}", slurp.display()),
+                format!(
+                    "grim could not capture the region ({}). {}",
+                    stderr.trim().chars().take(220).collect::<String>(),
+                    if !wayland_ok {
+                        wayland_msg
+                    } else {
+                        "Check that Wayland screen capture is available on this compositor."
+                            .to_string()
+                    }
+                ),
             ));
         }
-        Err(_) => {
-            return Err(CommandError::new(
-                "timeout",
-                "Screen selection timed out after 3 minutes.",
-            ));
-        }
-    };
 
-    if !slurp_output.status.success() || slurp_output.stdout.is_empty() {
-        // slurp exits with status 1 when the user presses Escape to cancel.
-        return Err(CommandError::cancelled("Screen selection"));
+        ocr_png(&tesseract, &grim_out.stdout).await
     }
+}
 
-    let geom_raw = String::from_utf8_lossy(&slurp_output.stdout);
-    let (geometry, w, h) = parse_geometry(&geom_raw)?;
-    if w < 8 || h < 8 {
-        return Err(CommandError::new(
-            "empty_selection",
-            format!(
-                "The selected area ({w}×{h}) is too small. Drag a box around a line or paragraph of text."
-            ),
-        ));
-    }
-
-    // Stage 2: capture region with grim (PNG to stdout) and extract text with tesseract.
-    let _ = app.emit("capture-stage", "extracting");
-
-    let grim_out = tokio::time::timeout(
-        GRIM_TIMEOUT,
-        Command::new(&grim)
-            .arg("-g")
-            .arg(&geometry)
-            .arg("-")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| CommandError::new("timeout", "Screen capture (grim) timed out."))?
-    .map_err(|e| CommandError::new("capture_failed", format!("Could not launch grim: {e}")))?;
-
-    if !grim_out.status.success() || grim_out.stdout.len() < 64 {
-        let stderr = String::from_utf8_lossy(&grim_out.stderr);
-        return Err(CommandError::new(
-            "capture_failed",
-            format!(
-                "grim could not capture the region ({}). {}",
-                stderr.trim().chars().take(220).collect::<String>(),
-                if !wayland_ok {
-                    wayland_msg
-                } else {
-                    "Check that Wayland screen capture is available on this compositor.".to_string()
-                }
-            ),
-        ));
-    }
-
-    let mut tesseract_child = Command::new(&tesseract)
+async fn ocr_png(tesseract: &Path, image: &[u8]) -> Result<String, CommandError> {
+    let mut command = Command::new(tesseract);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut tesseract_child = command
         .args(["stdin", "stdout", "-l", "eng", "--psm", "6", "--dpi", "150"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -567,7 +672,7 @@ pub async fn capture_and_ocr(app: &AppHandle) -> Result<String, CommandError> {
         .map_err(|e| CommandError::new("ocr_failed", format!("Could not launch tesseract: {e}")))?;
 
     if let Some(mut stdin) = tesseract_child.stdin.take() {
-        let write_res = stdin.write_all(&grim_out.stdout).await;
+        let write_res = stdin.write_all(image).await;
         drop(stdin);
         if let Err(e) = write_res {
             let _ = tesseract_child.kill().await;
@@ -608,23 +713,142 @@ pub async fn capture_and_ocr(app: &AppHandle) -> Result<String, CommandError> {
     Ok(text)
 }
 
+// PowerShell expects UTF-16LE for -EncodedCommand. Encoding also preserves
+// quotes and newlines through Windows command-line argument parsing.
+#[cfg(any(windows, test))]
+fn encode_powershell(script: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut encoded = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = ((chunk[0] as u32) << 16)
+            | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8)
+            | chunk.get(2).copied().unwrap_or(0) as u32;
+        encoded.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        encoded.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        encoded.push(if chunk.len() > 1 {
+            ALPHABET[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            ALPHABET[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    encoded
+}
+
+#[cfg(windows)]
+async fn windows_script(script: &str, timeout: Duration) -> Result<Output, CommandError> {
+    let (window, process) = crate::windows_hotkey::previous_window();
+    let mut command = Command::new("powershell.exe");
+    command
+        .env("RA_PREVIOUS_WINDOW", window.to_string())
+        .env("RA_PREVIOUS_PROCESS", process.to_string())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-EncodedCommand",
+            &encode_powershell(script),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(0x08000000);
+    let output = tokio::time::timeout(timeout, command.output())
+        .await
+        .map_err(|_| CommandError::new("timeout", "Windows desktop operation timed out."))?
+        .map_err(|e| {
+            CommandError::new(
+                "windows_operation_failed",
+                format!("Could not start Windows PowerShell: {e}"),
+            )
+        })?;
+    if !output.status.success() {
+        return Err(CommandError::new(
+            "windows_operation_failed",
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(300)
+                .collect::<String>(),
+        ));
+    }
+    Ok(output)
+}
+
+#[cfg(windows)]
+async fn windows_capture_and_ocr(app: &AppHandle) -> Result<String, CommandError> {
+    let tesseract = find_program("tesseract").ok_or_else(|| {
+        CommandError::new(
+            "missing_dependency",
+            "Install Tesseract OCR with English language data.",
+        )
+    })?;
+    let _ = app.emit("capture-stage", "capturing");
+    let output = windows_script(include_str!("windows-capture.ps1"), SLURP_TIMEOUT).await?;
+    if output.stdout.len() < 64 {
+        return Err(CommandError::cancelled("Screen selection"));
+    }
+    let _ = app.emit("capture-stage", "extracting");
+    ocr_png(&tesseract, &output.stdout).await
+}
+
 pub async fn notify(title: &str, body: &str) {
-    if let Some(notify_bin) = find_program("notify-send") {
-        let body_short: String = body.chars().take(240).collect();
-        let _ = Command::new(notify_bin)
-            .args(["-a", "Reading Assistant", "-t", "4500", title, &body_short])
+    #[cfg(windows)]
+    {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(3500, $env:RA_NOTICE_TITLE, $env:RA_NOTICE_BODY, [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 4; $n.Dispose()"#;
+        let _ = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
+            .env("RA_NOTICE_TITLE", title)
+            .env("RA_NOTICE_BODY", body.chars().take(240).collect::<String>())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await;
+            .creation_flags(0x08000000)
+            .spawn();
+        return;
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(notify_bin) = find_program("notify-send") {
+            let body_short: String = body.chars().take(240).collect();
+            let _ = Command::new(notify_bin)
+                .args(["-a", "Reading Assistant", "-t", "4500", title, &body_short])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .output()
+                .await;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodes_powershell_commands_as_utf16() {
+        assert_eq!(encode_powershell("A"), "QQA=");
+        assert_eq!(encode_powershell("AB"), "QQBCAA==");
+        assert_eq!(encode_powershell(""), "");
+    }
 
     #[test]
     fn parses_and_sanitizes_slurp_geometry() {
@@ -656,6 +880,7 @@ mod tests {
         assert_eq!(parse_selection_text(&[0xff, 0xfe, 0x80, 0x81]), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn finds_system_tools_outside_dev_path() {
         assert!(find_program("tesseract").is_some());

@@ -1,14 +1,24 @@
 # Reading Assistant
 
-An offline Linux desktop reader with Piper and optional Kokoro voices. Type or paste a passage, read the current Wayland primary selection, or select a screen region for OCR. The independent mini player can stay above other windows while the main window is hidden.
+An offline desktop reader for Linux and Windows with Piper and optional Kokoro voices. Type or paste a passage, read the current Wayland primary selection, or select a screen region for OCR. The independent mini player can stay above other windows while the main window is hidden.
 
 ## Requirements
 
-- Linux with a Wayland session. Global shortcuts use Hyprland's Lua interface.
-- Piper and a matching `.onnx` voice model and `.onnx.json` configuration.
-- For screen reading, install `slurp`, `grim`, `tesseract` and the English language data.
-- For primary selection, install `wl-clipboard`. Desktop notifications use `notify-send` from `libnotify`.
-- Building requires Rust, Bun, Tauri's Linux prerequisites, GTK 3 and WebKitGTK 4.1.
+### Linux
+
+- Wayland. Global shortcuts are registered automatically on Hyprland.
+- Piper and a matching `.onnx` voice model and `.onnx.json` configuration, or the optional Kokoro setup below.
+- For screen reading, install `slurp`, `grim`, `tesseract` and English OCR data.
+- For highlighted text, install `wl-clipboard`. Notifications use `libnotify`.
+- Building requires Rust, Bun, Python, Tauri's Linux prerequisites, GTK 3 and WebKitGTK 4.1.
+
+### Windows
+
+- Windows 10 or 11 with WebView2. The installer can install the WebView2 runtime if needed.
+- Windows PowerShell for screen selection, notifications and highlighted-text reading. The app registers the global shortcut with Windows.
+- Tesseract OCR with English data for region reading. The app checks PATH and the standard Tesseract-OCR folder in Program Files.
+- Piper with a matching voice model and configuration, or Kokoro in a Python virtual environment. The default Windows virtual environments are under `%LOCALAPPDATA%\ReadingAssistant\piper-venv` and `kokoro-venv`, using their `Scripts` executables. Voice models live in the app data `models` folder.
+- Highlighted-text reading uses Windows UI Automation. Applications that do not expose text selection can still be read through region capture.
 
 ## Run from source
 
@@ -40,15 +50,17 @@ From the project directory, run
 bun run update
 ```
 
-This builds the app, creates an Arch package and installs it with Pacman. Run it as your normal user. The command asks for your password only when installation begins. Restart Reading Assistant after updating.
+This detects the OS and builds its installer. On Arch Linux it creates and installs a Pacman package, asking for your password when installation begins. On Windows it opens the NSIS installer. Run it as your normal user and restart Reading Assistant after updating.
 
-To build the package without installing it, run
+To build the current OS package without installing it, run
 
 ```sh
-bun run package:arch
+bun run package:desktop
 ```
 
-The package is saved in `src-tauri/target/release/bundle/pacman/`. The package helper requires Python, Bun, makepkg and Pacman. It increments the package release when the same app version is installed. Voice models stay outside the package.
+On Windows, `bun run package:windows` creates both NSIS and MSI installers in `src-tauri/target/release/bundle/`. A manually triggered GitHub Actions workflow named **Windows installers** also builds downloadable artifacts.
+
+Arch packages are saved in `src-tauri/target/release/bundle/pacman/`. The Arch helper requires Python, Bun, makepkg and Pacman. It increments the package release when the same app version is installed. Voice models stay outside the package on both platforms.
 
 For development checks, run
 

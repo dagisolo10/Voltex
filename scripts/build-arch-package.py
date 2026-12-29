@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE = ROOT / "src-tauri/target/release/bundle/pacman"
@@ -56,6 +57,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", action="store_true", help="install the built package with sudo pacman")
     args = parser.parse_args()
+    if not sys.platform.startswith("linux"):
+        parser.error("Arch packaging requires Linux.")
     if os.geteuid() == 0:
         parser.error("Run this command as your normal user. It invokes sudo only for installation.")
     for command in ("bun", "makepkg", "pacman"):

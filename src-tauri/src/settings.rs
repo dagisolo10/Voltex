@@ -55,11 +55,35 @@ pub struct VoiceInfo {
     pub has_config: bool,
 }
 
+pub fn home_directory() -> PathBuf {
+    #[cfg(windows)]
+    let key = "USERPROFILE";
+    #[cfg(not(windows))]
+    let key = "HOME";
+    std::env::var_os(key).map(PathBuf::from).unwrap_or_default()
+}
+
+fn local_venv(home: &Path, name: &str, executable: &str) -> PathBuf {
+    #[cfg(windows)]
+    return std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData/Local"))
+        .join("ReadingAssistant")
+        .join(name)
+        .join("Scripts")
+        .join(format!("{executable}.exe"));
+    #[cfg(not(windows))]
+    home.join(".local/share")
+        .join(name)
+        .join("bin")
+        .join(executable)
+}
+
 pub fn default_piper_bin(home: &Path) -> PathBuf {
     if let Some(env_bin) = std::env::var_os("PIPER_BIN").filter(|v| !v.is_empty()) {
         return PathBuf::from(env_bin);
     }
-    let venv_bin = home.join(".local/share/piper-venv/bin/piper");
+    let venv_bin = local_venv(home, "piper-venv", "piper");
     if venv_bin.is_file() {
         return venv_bin;
     }
@@ -86,8 +110,7 @@ impl AppSettings {
             speech_speed: 1.0,
             capture_shortcut: default_shortcut(),
             speech_engine: default_engine(),
-            kokoro_python: home
-                .join(".local/share/kokoro-venv/bin/python")
+            kokoro_python: local_venv(home, "kokoro-venv", "python")
                 .to_string_lossy()
                 .into_owned(),
             kokoro_dir: models_dir(app_data)
@@ -111,9 +134,7 @@ impl AppSettings {
     }
 
     pub fn sanitize(&mut self, defaults: &AppSettings) {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home = home_directory();
         if self.piper_bin.trim().is_empty() {
             self.piper_bin = defaults.piper_bin.clone();
         } else {
@@ -346,7 +367,10 @@ mod tests {
         let defaults = AppSettings::defaults(Path::new("/home/alice"), Path::new("/tmp/ra"));
         s.sanitize(&defaults);
         assert_eq!(s.speech_speed, 2.5);
-        assert!(s.piper_bin.starts_with('/'));
+        assert_eq!(
+            s.piper_bin,
+            home_directory().join("bin/piper").to_string_lossy()
+        );
         assert!(!s.piper_bin.contains('~'));
         assert_eq!(s.capture_shortcut, "Ctrl+Shift+R");
     }

@@ -4,6 +4,9 @@ mod settings;
 #[path = "speech-cache.rs"]
 mod speech_cache;
 mod tts;
+#[cfg(windows)]
+#[path = "windows-hotkey.rs"]
+mod windows_hotkey;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -244,6 +247,7 @@ fn remove_job(state: &AppState, kind: &str) {
     }
 }
 
+#[cfg(unix)]
 fn socket_file_path() -> PathBuf {
     let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
@@ -266,7 +270,26 @@ pub fn forward_to_running(message: &str) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn windows_pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    let safe: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    format!(r"\\.\pipe\reading-assistant-{safe}")
+}
+
+#[cfg(windows)]
+pub fn forward_to_running(message: &str) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(windows_pipe_name())
+        .and_then(|mut pipe| pipe.write_all(message.as_bytes()))
+        .is_ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn forward_to_running(_message: &str) -> bool {
     false
 }
@@ -289,10 +312,7 @@ async fn save_settings(
     app: AppHandle,
 ) -> Result<AppSettings, CommandError> {
     let mut candidate = new_settings;
-    let defaults = AppSettings::defaults(
-        std::path::Path::new(&std::env::var("HOME").unwrap_or_default()),
-        &state.app_data_dir,
-    );
+    let defaults = AppSettings::defaults(&settings::home_directory(), &state.app_data_dir);
     candidate.sanitize(&defaults);
 
     if !(0.5..=2.5).contains(&candidate.speech_speed) || !candidate.speech_speed.is_finite() {
@@ -769,7 +789,7 @@ fn start_hotkey_listener(app: AppHandle, shortcut: String) {
             Err(err) => {
                 eprintln!("reading-assistant: global hotkey could not be bound: {err}");
                 let status = HotkeyStatus {
-                    supported: hotkey::is_hyprland(),
+                    supported: cfg!(windows) || hotkey::is_hyprland(),
                     active: false,
                     shortcut,
                     message: err,
@@ -994,8 +1014,7 @@ async fn save_audio_wav(bytes: Vec<u8>, title: Option<String>) -> Result<String,
         ));
     }
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let default_downloads = PathBuf::from(&home).join("Downloads");
+    let default_downloads = settings::home_directory().join("Downloads");
     let download_dir = std::env::var("XDG_DOWNLOAD_DIR")
         .ok()
         .map(PathBuf::from)
@@ -1110,6 +1129,7 @@ fn show_mini_popup(app: &AppHandle, payload: Option<MiniPayload>) -> Result<(), 
     Ok(())
 }
 
+#[cfg(unix)]
 fn start_command_socket(app: AppHandle) -> std::io::Result<()> {
     use tokio::io::AsyncReadExt;
 
@@ -1169,6 +1189,55 @@ fn start_command_socket(app: AppHandle) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn start_windows_command_pipe(app: AppHandle) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let name = windows_pipe_name();
+    let first = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&name)?;
+    tauri::async_runtime::spawn(async move {
+        let mut server = first;
+        loop {
+            if server.connect().await.is_err() {
+                break;
+            }
+            let next = match ServerOptions::new().create(&name) {
+                Ok(next) => next,
+                Err(e) => {
+                    eprintln!("Could not create command pipe: {e}");
+                    break;
+                }
+            };
+            let mut connected = std::mem::replace(&mut server, next);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut buf = [0u8; 64];
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_secs(2), connected.read(&mut buf)).await
+                {
+                    match String::from_utf8_lossy(&buf[..n]).trim() {
+                        "capture" => {
+                            tauri::async_runtime::spawn(run_mini_capture_flow(app));
+                        }
+                        "focus" => {
+                            close_mini_window(&app);
+                            show_full_main_window(&app);
+                        }
+                        "mini" => {
+                            let _ = show_mini_popup(&app, None);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
 fn parse_window_mode(args: &[String]) -> &'static str {
     if args.iter().any(|a| a == "--background") {
         "background"
@@ -1222,6 +1291,14 @@ pub fn run() {
             tts::cleanup_all_wavs(&audio_dir);
 
             let handle = app.handle().clone();
+            #[cfg(windows)]
+            {
+                let hotkey_app = handle.clone();
+                windows_hotkey::start(move || {
+                    let app = hotkey_app.clone();
+                    tauri::async_runtime::spawn(run_mini_capture_flow(app));
+                });
+            }
             start_hotkey_listener(handle.clone(), settings.capture_shortcut.clone());
 
             #[cfg(unix)]
@@ -1239,6 +1316,11 @@ pub fn run() {
                 pending_full: Mutex::new(None),
                 mini_size: Mutex::new((MINI_W, MINI_H)),
             });
+
+            #[cfg(windows)]
+            if let Err(e) = start_windows_command_pipe(handle.clone()) {
+                eprintln!("reading-assistant: could not start command pipe: {e}");
+            }
 
             if initial_mode == "background" || initial_mode == "capture-startup" {
                 hide_window_label(&handle, "main");

@@ -2,7 +2,7 @@
 
 ## Scope
 
-Offline Linux desktop reading assistant using Tauri v2, React, TypeScript, Tailwind and Rust. Piper generates WAV speech. Wayland primary selection is read through wl-paste without changing the clipboard. The global shortcut falls back to slurp, grim and Tesseract region OCR.
+Offline Linux and Windows desktop reading assistant using Tauri v2, React, TypeScript, Tailwind and Rust. Piper generates WAV speech. Wayland primary selection is read through wl-paste without changing the clipboard. The global shortcut falls back to slurp, grim and Tesseract region OCR.
 
 ## Structure
 
@@ -18,7 +18,10 @@ Offline Linux desktop reading assistant using Tauri v2, React, TypeScript, Tailw
 - `bun run tauri dev` runs the desktop app.
 - `bun run build` typechecks and builds the frontend.
 - `cd src-tauri && cargo test` runs Rust tests. The real Piper test requires the local executable and project model.
-- `bun run tauri build --bundles pacman` builds the Arch package with the embedded frontend.
+- `bun run update` builds and opens the platform installer, using Pacman on Arch and NSIS on Windows.
+- `bun run package:desktop` builds without installing. Windows builds produce NSIS and MSI installers.
+- Windows capture uses a PowerShell region overlay and Tesseract. Highlighted text uses UI Automation. Global shortcuts use a Windows message thread.
+- The manually triggered Windows installers workflow builds and uploads Windows installers.
 
 ## Local data and testing
 

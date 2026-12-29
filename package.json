@@ -10,10 +10,12 @@
         "build": "tsc && vite build",
         "format": "prettier --write .",
         "finish": "bun run update",
-        "bundle": "bun run tauri build --bundles pacman",
-        "pacman": "bun run update",
+        "bundle": "bun run tauri build",
+        "pacman": "python scripts/build-arch-package.py --install",
         "package:arch": "python scripts/build-arch-package.py",
-        "update": "python scripts/build-arch-package.py --install"
+        "update": "python scripts/desktop-package.py --install",
+        "package:desktop": "python scripts/desktop-package.py",
+        "package:windows": "bun run tauri build --bundles nsis,msi"
     },
     "dependencies": {
         "@base-ui/react": "^1.10.0",

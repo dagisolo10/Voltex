@@ -1,12 +1,17 @@
+#[cfg(not(windows))]
 use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::process::Stdio;
+#[cfg(not(windows))]
 use std::time::Duration;
 
 use serde::Serialize;
+#[cfg(not(windows))]
 use tokio::process::Command;
 
 use crate::capture::find_program;
 
+#[cfg(not(windows))]
 const HYPRLAND_GLOBAL_KEY: &str = "__readingAssistantHotkeyBind";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -170,6 +175,7 @@ pub fn is_hyprland() -> bool {
         && find_program("hyprctl").is_some()
 }
 
+#[cfg(not(windows))]
 fn lua_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
@@ -189,6 +195,7 @@ fn lua_quote(value: &str) -> String {
     out
 }
 
+#[cfg(not(windows))]
 fn shell_quote(value: &str) -> String {
     let mut out = String::from("'");
     for ch in value.chars() {
@@ -202,11 +209,13 @@ fn shell_quote(value: &str) -> String {
     out
 }
 
+#[cfg(not(windows))]
 pub fn current_exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/reading-assistant"))
 }
 
 /// Command that any desktop environment can bind to trigger region reading.
+#[cfg(not(windows))]
 pub fn trigger_command() -> String {
     format!(
         "{} --trigger-capture",
@@ -214,6 +223,7 @@ pub fn trigger_command() -> String {
     )
 }
 
+#[cfg(not(windows))]
 fn unbind_lua() -> String {
     format!(
         "if _G.{key} then pcall(function() _G.{key}:unbind() end); _G.{key} = nil end",
@@ -222,19 +232,28 @@ fn unbind_lua() -> String {
 }
 
 pub fn unbind_hotkey_blocking() {
-    if !is_hyprland() {
+    #[cfg(windows)]
+    {
+        crate::windows_hotkey::stop();
         return;
     }
-    if let Some(hyprctl) = find_program("hyprctl") {
-        let _ = std::process::Command::new(hyprctl)
-            .args(["eval", &unbind_lua()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    #[cfg(not(windows))]
+    {
+        if !is_hyprland() {
+            return;
+        }
+        if let Some(hyprctl) = find_program("hyprctl") {
+            let _ = std::process::Command::new(hyprctl)
+                .args(["eval", &unbind_lua()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 
+#[cfg(not(windows))]
 fn summarize_hypr_error(raw: &str) -> String {
     let line = raw
         .lines()
@@ -261,60 +280,67 @@ fn summarize_hypr_error(raw: &str) -> String {
 
 pub async fn apply_shortcut(shortcut: &str) -> Result<HotkeyStatus, String> {
     let spec = parse_shortcut(shortcut)?;
+    #[cfg(windows)]
+    return crate::windows_hotkey::apply(spec);
 
-    if !is_hyprland() {
-        return Ok(HotkeyStatus {
-            supported: false,
-            active: false,
-            shortcut: spec.label.clone(),
-            message: format!(
-                "Automatic global shortcuts are supported on Hyprland. On this desktop, add a custom keyboard shortcut for {} that runs: {}",
-                spec.label,
-                trigger_command()
-            ),
-        });
-    }
-
-    let hyprctl =
-        find_program("hyprctl").ok_or_else(|| "hyprctl was not found on PATH.".to_string())?;
-    let script = format!(
-        "{}; _G.{key} = hl.bind({spec}, function() hl.exec_cmd({cmd}) end)",
-        unbind_lua(),
-        key = HYPRLAND_GLOBAL_KEY,
-        spec = lua_quote(&spec.hypr_spec),
-        cmd = lua_quote(&trigger_command())
-    );
-
-    let result = tokio::time::timeout(
-        Duration::from_secs(8),
-        Command::new(&hyprctl)
-            .args(["eval", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await;
-
-    match result {
-        Ok(Ok(output)) if output.status.success() => Ok(HotkeyStatus {
-            supported: true,
-            active: true,
-            shortcut: spec.label.clone(),
-            message: format!("Active system-wide ({}) on Hyprland.", spec.label),
-        }),
-        Ok(Ok(output)) => {
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            unbind_hotkey_blocking();
-            Err(summarize_hypr_error(&combined))
+    #[cfg(not(windows))]
+    {
+        if !is_hyprland() {
+            return Ok(HotkeyStatus {
+                supported: false,
+                active: false,
+                shortcut: spec.label.clone(),
+                message: format!(
+                    "Automatic global shortcuts are supported on Hyprland. On this desktop, add a custom keyboard shortcut for {} that runs: {}",
+                    spec.label,
+                    trigger_command()
+                ),
+            });
         }
-        Ok(Err(e)) => Err(format!("Could not run hyprctl to register shortcut: {e}")),
-        Err(_) => Err("Timed out while registering the global shortcut with Hyprland.".to_string()),
+
+        let hyprctl =
+            find_program("hyprctl").ok_or_else(|| "hyprctl was not found on PATH.".to_string())?;
+        let script = format!(
+            "{}; _G.{key} = hl.bind({spec}, function() hl.exec_cmd({cmd}) end)",
+            unbind_lua(),
+            key = HYPRLAND_GLOBAL_KEY,
+            spec = lua_quote(&spec.hypr_spec),
+            cmd = lua_quote(&trigger_command())
+        );
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(8),
+            Command::new(&hyprctl)
+                .args(["eval", &script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+
+        match result {
+            Ok(Ok(output)) if output.status.success() => Ok(HotkeyStatus {
+                supported: true,
+                active: true,
+                shortcut: spec.label.clone(),
+                message: format!("Active system-wide ({}) on Hyprland.", spec.label),
+            }),
+            Ok(Ok(output)) => {
+                let combined = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                unbind_hotkey_blocking();
+                Err(summarize_hypr_error(&combined))
+            }
+            Ok(Err(e)) => Err(format!("Could not run hyprctl to register shortcut: {e}")),
+            Err(_) => {
+                Err("Timed out while registering the global shortcut with Hyprland.".to_string())
+            }
+        }
     }
 }
 
@@ -328,64 +354,74 @@ pub async fn query_hotkey_status(shortcut: &str) -> HotkeyStatus {
         };
     };
 
-    if !is_hyprland() {
-        return HotkeyStatus {
-            supported: false,
-            active: false,
-            shortcut: spec.label.clone(),
-            message: format!(
-                "Automatic global shortcuts are supported on Hyprland. Bind {} to `{}` in your desktop keyboard settings.",
-                spec.label,
-                trigger_command()
-            ),
-        };
+    #[cfg(windows)]
+    {
+        let active = crate::windows_hotkey::active(&spec.label);
+        return crate::windows_hotkey::status(&spec, active);
     }
 
-    // Verify the compositor actually has a matching Lua bind right now.
-    let hyprctl = find_program("hyprctl");
-    if let Some(hyprctl) = hyprctl {
-        let check = tokio::time::timeout(
-            Duration::from_secs(4),
-            Command::new(hyprctl)
-                .arg("binds")
-                .arg("-j")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await;
+    #[cfg(not(windows))]
+    {
+        if !is_hyprland() {
+            return HotkeyStatus {
+                supported: false,
+                active: false,
+                shortcut: spec.label.clone(),
+                message: format!(
+                    "Automatic global shortcuts are supported on Hyprland. Bind {} to `{}` in your desktop keyboard settings.",
+                    spec.label,
+                    trigger_command()
+                ),
+            };
+        }
 
-        if let Ok(Ok(output)) = check {
-            if let Ok(binds) = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout) {
-                let active = binds.iter().any(|b| {
-                    b.get("modmask").and_then(|v| v.as_u64()) == Some(u64::from(spec.modmask))
-                        && b.get("key").and_then(|v| v.as_str()) == Some(spec.hypr_key.as_str())
-                        && b.get("dispatcher").and_then(|v| v.as_str()) == Some("__lua")
-                });
-                return HotkeyStatus {
-                    supported: true,
-                    active,
-                    shortcut: spec.label.clone(),
-                    message: if active {
-                        format!("Active system-wide ({}) on Hyprland.", spec.label)
-                    } else {
-                        format!(
-                            "Shortcut {} is not currently bound in Hyprland. Re-save it in Settings to re-apply.",
-                            spec.label
-                        )
-                    },
-                };
+        // Verify the compositor actually has a matching Lua bind right now.
+        let hyprctl = find_program("hyprctl");
+        if let Some(hyprctl) = hyprctl {
+            let check = tokio::time::timeout(
+                Duration::from_secs(4),
+                Command::new(hyprctl)
+                    .arg("binds")
+                    .arg("-j")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await;
+
+            if let Ok(Ok(output)) = check {
+                if let Ok(binds) = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)
+                {
+                    let active = binds.iter().any(|b| {
+                        b.get("modmask").and_then(|v| v.as_u64()) == Some(u64::from(spec.modmask))
+                            && b.get("key").and_then(|v| v.as_str()) == Some(spec.hypr_key.as_str())
+                            && b.get("dispatcher").and_then(|v| v.as_str()) == Some("__lua")
+                    });
+                    return HotkeyStatus {
+                        supported: true,
+                        active,
+                        shortcut: spec.label.clone(),
+                        message: if active {
+                            format!("Active system-wide ({}) on Hyprland.", spec.label)
+                        } else {
+                            format!(
+                                "Shortcut {} is not currently bound in Hyprland. Re-save it in Settings to re-apply.",
+                                spec.label
+                            )
+                        },
+                    };
+                }
             }
         }
-    }
 
-    HotkeyStatus {
-        supported: true,
-        active: false,
-        shortcut: spec.label,
-        message: "Could not query Hyprland for global shortcut status.".to_string(),
+        HotkeyStatus {
+            supported: true,
+            active: false,
+            shortcut: spec.label,
+            message: "Could not query Hyprland for global shortcut status.".to_string(),
+        }
     }
 }
 

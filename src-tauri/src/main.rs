@@ -7,7 +7,7 @@ fn main() {
     let mini = args.iter().any(|a| a == "--mini");
     let background = args.iter().any(|a| a == "--background");
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let message = if trigger_capture {
             "capture\n"

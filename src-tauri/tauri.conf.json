@@ -29,10 +29,10 @@
     },
     "bundle": {
         "active": true,
-        "targets": ["pacman"],
+        "targets": ["nsis", "msi"],
         "category": "Utility",
         "shortDescription": "Offline reading assistant with screen capture",
-        "longDescription": "Offline text-to-speech reader with Piper voices and Wayland region OCR via slurp, grim and Tesseract.",
+        "longDescription": "Offline text-to-speech reader with local voices, screen capture and OCR.",
         "license": "MIT",
         "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
         "linux": {
