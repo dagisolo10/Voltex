@@ -58,7 +58,11 @@ To build the current OS package without installing it, run
 bun run package:desktop
 ```
 
-On Windows, `bun run package:windows` creates both NSIS and MSI installers in `src-tauri/target/release/bundle/`. A manually triggered GitHub Actions workflow named **Windows installers** also builds downloadable artifacts.
+On Windows, `bun run package:windows` creates NSIS and MSI installers in `src-tauri/target/release/bundle/`.
+
+On Linux, the same command attempts an NSIS cross-build for 64-bit Windows. It requires NSIS, LLVM/LLD, cargo-xwin and the Windows MSVC Rust target. Install cargo-xwin with `cargo install --locked cargo-xwin` and add the target with `rustup target add x86_64-pc-windows-msvc`. Install NSIS and LLVM/LLD through your distribution. The resulting setup is under `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`. MSI builds require Windows.
+
+A manually triggered GitHub Actions workflow named **Windows installers** also builds downloadable artifacts.
 
 Arch packages are saved in `src-tauri/target/release/bundle/pacman/`. The Arch helper requires Python, Bun, makepkg and Pacman. It increments the package release when the same app version is installed. Voice models stay outside the package on both platforms.
 

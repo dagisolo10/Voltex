@@ -15,7 +15,7 @@
         "package:arch": "python scripts/build-arch-package.py",
         "update": "python scripts/desktop-package.py --install",
         "package:desktop": "python scripts/desktop-package.py",
-        "package:windows": "bun run tauri build --bundles nsis,msi"
+        "package:windows": "python scripts/build-windows-package.py"
     },
     "dependencies": {
         "@base-ui/react": "^1.10.0",
