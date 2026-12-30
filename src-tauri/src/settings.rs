@@ -27,6 +27,12 @@ pub struct AppSettings {
     pub kokoro_speaker: u32,
     #[serde(default)]
     pub favorite_voices: Vec<String>,
+    #[serde(default = "default_true")]
+    pub suggest_language_voice: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_piper_placeholder() -> String {
@@ -122,6 +128,7 @@ impl AppSettings {
             kokoro_dir: kokoro_dir.to_string_lossy().into_owned(),
             kokoro_speaker: default_kokoro_speaker(),
             favorite_voices: Vec::new(),
+            suggest_language_voice: true,
         }
     }
 
@@ -385,6 +392,7 @@ mod tests {
                 "".into(),
                 "bogus".into(),
             ],
+            suggest_language_voice: true,
         };
         let defaults = AppSettings::defaults(Path::new("/home/alice"), Path::new("/tmp/ra"));
         s.sanitize(&defaults);

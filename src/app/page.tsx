@@ -3,8 +3,11 @@ import SettingsDialog, { type AppSettings, type DependenciesReport, type HotkeyS
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { VoiceSelector } from "@/components/voice-selector";
-import { makePassageTitle } from "@/lib/format";
+import { formatTime, makePassageTitle } from "@/lib/format";
 import { KOKORO_VOICES } from "@/lib/kokoro-voices";
+import { computeContentHash } from "@/lib/library";
+import type { BookmarkDetail, BookmarkSummary, HistoryEntryDetail, HistorySummary, LanguageGuess, PdfInfo, PdfPageText, PronunciationRule, ResumeSession } from "@/lib/library";
+import type { PassageSynthesisInfo, SegmentTiming } from "@/lib/passages";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AlertCircle, Highlighter, ScanText, Settings2, X } from "lucide-react";
@@ -24,6 +27,23 @@ const PHASE_LABELS: Record<AppPhase, string> = {
 
 interface SessionTrack extends PlayerTrack {
     text: string;
+    passageKey?: string;
+    audioPath?: string;
+    voiceKey?: string;
+    segments?: SegmentTiming[];
+    source?: "typed" | "selection" | "screen" | "pdf" | "history";
+}
+
+interface StartReadingOptions {
+    origin?: "typed" | "selection" | "screen" | "pdf" | "history";
+    historyId?: string;
+    positionSec?: number;
+    sentenceIndex?: number;
+    title?: string;
+    subtitle?: string;
+    pdfPath?: string | null;
+    pdfPage?: number | null;
+    startPaused?: boolean;
 }
 
 interface CommandErrorShape {
@@ -86,6 +106,19 @@ export function App() {
     const [hotkey, setHotkey] = useState<HotkeyStatus | null>(null);
     const [miniTextOpen, setMiniTextOpen] = useState(false);
     const [voices, setVoices] = useState<VoiceInfo[]>([]);
+    const [history, setHistory] = useState<HistorySummary[]>([]);
+    const [bookmarks, setBookmarks] = useState<BookmarkSummary[]>([]);
+    const [resumeSession, setResumeSession] = useState<ResumeSession | null>(null);
+    const [rules, setRules] = useState<PronunciationRule[]>([]);
+    const [libraryOpen, setLibraryOpen] = useState(false);
+    const [libraryTab, setLibraryTab] = useState<"history" | "bookmarks">("history");
+    const [pdfInfo, setPdfInfo] = useState<PdfInfo | null>(null);
+    const [pdfPage, setPdfPage] = useState(1);
+    const [pdfContinuous, setPdfContinuous] = useState(false);
+    const [exportProgress, setExportProgress] = useState<number | null>(null);
+    const [languageSuggestion, setLanguageSuggestion] = useState<LanguageGuess | null>(null);
+    const [activeSentenceIndex, setActiveSentenceIndex] = useState(0);
+    const [activeHash, setActiveHash] = useState("");
     const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
     const playerRef = useRef<AudioPlayerHandle | null>(null);
@@ -93,6 +126,8 @@ export function App() {
     const phaseRef = useRef<AppPhase>("idle");
     const tracksRef = useRef<SessionTrack[]>(tracks);
     tracksRef.current = tracks;
+    const currentIndexRef = useRef(currentIndex);
+    currentIndexRef.current = currentIndex;
     const settingsRef = useRef<AppSettings | null>(settings);
     settingsRef.current = settings;
     const generationTokenRef = useRef(0);
@@ -100,6 +135,9 @@ export function App() {
     const noticeTimerRef = useRef<number | null>(null);
     const settingsOpenRef = useRef(false);
     settingsOpenRef.current = settingsOpen;
+    const pdfContinuousRef = useRef(false);
+    pdfContinuousRef.current = pdfContinuous;
+    const posStateRef = useRef({ entryId: "" as string, positionSec: 0, sentenceIndex: 0, isPlaying: false, timer: null as number | null });
 
     const updatePhase = useCallback((next: AppPhase) => {
         phaseRef.current = next;
@@ -114,6 +152,11 @@ export function App() {
             noticeTimerRef.current = null;
         }, 4000);
     }, []);
+
+    const currentVoiceKey = useMemo(() => {
+        if (!settings) return "";
+        return settings.speechEngine === "kokoro" ? `kokoro:${settings.kokoroSpeaker}` : `piper:${settings.modelPath}`;
+    }, [settings]);
 
     const refreshSystemStatus = useCallback(() => {
         invoke<DependenciesReport>("check_dependencies", {
@@ -202,8 +245,65 @@ export function App() {
         [updatePhase],
     );
 
+    const flushPosition = useCallback(() => {
+        const state = posStateRef.current;
+        if (state.timer !== null) {
+            window.clearTimeout(state.timer);
+            state.timer = null;
+        }
+        if (!state.entryId) return;
+        const { entryId, positionSec, sentenceIndex, isPlaying } = state;
+        state.entryId = "";
+        void invoke("update_playback_position", { entryId, positionSec, sentenceIndex, isPlaying }).catch(() => undefined);
+        void invoke("set_last_session", { entryId, sentenceIndex, positionSec }).catch(() => undefined);
+    }, []);
+
+    const handlePositionChange = useCallback(
+        (positionSec: number, sentenceIndex: number, isPlaying: boolean) => {
+            if (isMini) return;
+            setActiveSentenceIndex((prev) => (prev === sentenceIndex ? prev : sentenceIndex));
+            const current = tracksRef.current[currentIndexRef.current];
+            const state = posStateRef.current;
+            if (!current?.historyId) {
+                if (state.timer !== null) {
+                    window.clearTimeout(state.timer);
+                    state.timer = null;
+                }
+                state.entryId = "";
+                return;
+            }
+            if (state.entryId && state.entryId !== current.historyId) flushPosition();
+            state.entryId = current.historyId;
+            state.positionSec = positionSec;
+            state.sentenceIndex = sentenceIndex;
+            state.isPlaying = isPlaying;
+            if (state.timer !== null) window.clearTimeout(state.timer);
+            state.timer = window.setTimeout(() => {
+                state.timer = null;
+                flushPosition();
+            }, 1200);
+        },
+        [flushPosition, isMini],
+    );
+
+    const refreshLibrary = useCallback(() => {
+        if (isMini) return;
+        void invoke<HistorySummary[]>("get_history", { limit: 60 })
+            .then(setHistory)
+            .catch(() => undefined);
+        void invoke<BookmarkSummary[]>("get_bookmarks")
+            .then(setBookmarks)
+            .catch(() => undefined);
+        void invoke<ResumeSession | null>("get_resume_session")
+            .then(setResumeSession)
+            .catch(() => undefined);
+        void invoke<PronunciationRule[]>("get_pronunciations")
+            .then(setRules)
+            .catch(() => undefined);
+    }, [isMini]);
+
     const startReading = useCallback(
-        async (sourceText: string, origin: "typed" | "screen" | "selection") => {
+        async (sourceText: string, options: StartReadingOptions | "typed" | "screen" | "selection") => {
             if (sourceText.trim().length === 0) {
                 updatePhase("error");
                 setErrorMessage("Please enter or capture some text to read first.");
@@ -215,18 +315,23 @@ export function App() {
                 return;
             }
 
+            const opts: StartReadingOptions = typeof options === "string" ? { origin: options } : options;
+            const origin = opts.origin ?? "typed";
             const token = ++generationTokenRef.current;
             updatePhase("generating");
             setErrorMessage(null);
             setStatusDetail("Generating speech with Piper…");
+            flushPosition();
             playerRef.current?.stop();
             void invoke("cancel_job", { kind: "tts" }).catch(() => undefined);
 
             try {
-                const audioData = await invoke<ArrayBuffer>("synthesize_speech", {
+                const info = await invoke<PassageSynthesisInfo>("synthesize_passage", {
                     text: sourceText,
                     origin: origin === "typed" ? null : origin,
                 });
+                if (token !== generationTokenRef.current) return;
+                const audioData = await invoke<ArrayBuffer>("read_passage_wav", { audioPath: info.audioPath });
                 if (token !== generationTokenRef.current) return;
 
                 const bytes = audioData instanceof ArrayBuffer ? new Uint8Array(audioData) : new Uint8Array(audioData as unknown as ArrayBuffer);
@@ -236,11 +341,24 @@ export function App() {
                 const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
                 const newTrack: SessionTrack = {
                     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                    title: makePassageTitle(sourceText, isMini ? 28 : 36),
+                    title: opts.title ?? makePassageTitle(sourceText, isMini ? 28 : 36),
                     subtitle:
-                        settingsRef.current?.speechEngine === "kokoro" ? `Kokoro · ${KOKORO_VOICES[settingsRef.current.kokoroSpeaker] ?? "Voice"}` : shortVoiceSubtitle(settingsRef.current?.modelPath),
+                        opts.subtitle ??
+                        (settingsRef.current?.speechEngine === "kokoro"
+                            ? `Kokoro · ${KOKORO_VOICES[settingsRef.current.kokoroSpeaker] ?? "Voice"}`
+                            : shortVoiceSubtitle(settingsRef.current?.modelPath)),
                     src: blobUrl,
                     text: sourceText,
+                    passageKey: info.passageKey,
+                    audioPath: info.audioPath,
+                    voiceKey: info.voiceKey,
+                    segments: info.segments,
+                    source: origin,
+                    historyId: info.historyId ?? opts.historyId,
+                    pdfPath: opts.pdfPath ?? undefined,
+                    pdfPage: opts.pdfPage ?? undefined,
+                    startPaused: opts.startPaused,
+                    startPositionSec: opts.positionSec,
                 };
 
                 const existing = tracksRef.current;
@@ -252,7 +370,8 @@ export function App() {
                 tracksRef.current = nextTracks;
                 setTracks(nextTracks);
                 setCurrentIndex(nextTracks.length - 1);
-                setStatusDetail("Starting playback…");
+                setStatusDetail(opts.startPaused ? "Paused at saved position" : "Starting playback…");
+                if (!isMini) refreshLibrary();
             } catch (err) {
                 if (token !== generationTokenRef.current) return;
                 const info = parseError(err);
@@ -267,7 +386,7 @@ export function App() {
                 refreshSystemStatus();
             }
         },
-        [isMini, refreshSystemStatus, updatePhase],
+        [flushPosition, isMini, refreshLibrary, refreshSystemStatus, updatePhase],
     );
 
     const handleScreenRead = useCallback(
@@ -413,6 +532,65 @@ export function App() {
         };
     }, [updatePhase]);
 
+    useEffect(() => {
+        refreshLibrary();
+        if (isMini) return;
+        let disposed = false;
+        let unListen: (() => void) | null = null;
+        getCurrentWindow()
+            .listen<{ percent: number }>("export-progress", (e) => {
+                if (!disposed) setExportProgress(Math.max(0, Math.min(100, Math.round(e.payload.percent))));
+            })
+            .then((fn) => {
+                if (disposed) fn();
+                else unListen = fn;
+            });
+        return () => {
+            disposed = true;
+            if (unListen) unListen();
+        };
+    }, [isMini, refreshLibrary]);
+
+    useEffect(() => {
+        if (isMini || !settings?.suggestLanguageVoice || text.trim().length < 20 || !currentVoiceKey) {
+            setLanguageSuggestion(null);
+            return;
+        }
+        let disposed = false;
+        const timer = window.setTimeout(() => {
+            void invoke<LanguageGuess>("suggest_language", { text })
+                .then((guess) => {
+                    if (disposed) return;
+                    setLanguageSuggestion(guess.reliable && guess.suggestedVoice && guess.suggestedVoice !== currentVoiceKey ? guess : null);
+                })
+                .catch(() => undefined);
+        }, 700);
+        return () => {
+            disposed = true;
+            window.clearTimeout(timer);
+        };
+    }, [currentVoiceKey, isMini, settings?.suggestLanguageVoice, text]);
+
+    useEffect(() => {
+        const current = currentIndex >= 0 && currentIndex < tracks.length ? tracks[currentIndex] : null;
+        const voiceKey = current?.voiceKey ?? currentVoiceKey;
+        if (!current || !voiceKey) {
+            setActiveHash("");
+            return;
+        }
+        let disposed = false;
+        void computeContentHash(current.text, voiceKey).then((hash) => {
+            if (!disposed) setActiveHash(hash);
+        });
+        return () => {
+            disposed = true;
+        };
+    }, [currentIndex, currentVoiceKey, tracks]);
+
+    useEffect(() => {
+        return () => flushPosition();
+    }, [flushPosition]);
+
     // Mini popup window: pull payloads pushed by the background capture flow.
     useEffect(() => {
         if (!isMini) return;
@@ -528,21 +706,323 @@ export function App() {
     const stopEverything = useCallback(() => {
         ++generationTokenRef.current;
         ++captureTokenRef.current;
+        pdfContinuousRef.current = false;
+        setPdfContinuous(false);
         void invoke("cancel_job", { kind: "tts" }).catch(() => undefined);
         void invoke("cancel_job", { kind: "capture" }).catch(() => undefined);
+        void invoke("cancel_job", { kind: "preview" }).catch(() => undefined);
         playerRef.current?.stop();
         updatePhase("idle");
         setStatusDetail("Playback stopped");
     }, [updatePhase]);
 
-    const handleSelectTrack = useCallback((index: number) => {
-        const target = tracksRef.current[index];
-        if (!target) return;
-        setCurrentIndex(index);
-        setText(target.text);
-        setSourceLabel("Session passage");
-        setErrorMessage(null);
-    }, []);
+    const handleSelectTrack = useCallback(
+        (index: number) => {
+            const target = tracksRef.current[index];
+            if (!target) return;
+            flushPosition();
+            setCurrentIndex(index);
+            setText(target.text);
+            setSourceLabel("Session passage");
+            setErrorMessage(null);
+        },
+        [flushPosition],
+    );
+
+    const pushTrack = useCallback(
+        (track: SessionTrack) => {
+            flushPosition();
+            const existing = tracksRef.current;
+            const nextTracks = [...existing, track];
+            while (nextTracks.length > 20) {
+                const removed = nextTracks.shift();
+                if (removed) URL.revokeObjectURL(removed.src);
+            }
+            tracksRef.current = nextTracks;
+            setTracks(nextTracks);
+            setCurrentIndex(nextTracks.length - 1);
+            setText(track.text);
+            setErrorMessage(null);
+            refreshLibrary();
+        },
+        [flushPosition, refreshLibrary],
+    );
+
+    const openHistoryEntry = useCallback(
+        async (id: string) => {
+            try {
+                const entry = await invoke<HistoryEntryDetail>("get_history_entry", { id });
+                ++generationTokenRef.current;
+                playerRef.current?.stop();
+                void invoke("cancel_job", { kind: "tts" }).catch(() => undefined);
+                if (entry.audioPath) {
+                    try {
+                        const audioData = await invoke<ArrayBuffer>("read_passage_wav", { audioPath: entry.audioPath });
+                        const bytes = audioData instanceof ArrayBuffer ? new Uint8Array(audioData) : new Uint8Array(audioData as unknown as ArrayBuffer);
+                        if (bytes.byteLength > 0) {
+                            const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+                            pushTrack({
+                                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                                title: entry.title,
+                                subtitle: `${entry.source} · paused at ${formatTime(entry.positionSec)}`,
+                                src: blobUrl,
+                                text: entry.text,
+                                audioPath: entry.audioPath,
+                                voiceKey: entry.voiceKey,
+                                segments: entry.segments,
+                                source: "history",
+                                historyId: entry.id,
+                                pdfPath: entry.pdfPath ?? undefined,
+                                pdfPage: entry.pdfPage ?? undefined,
+                                startPaused: true,
+                                startPositionSec: entry.positionSec,
+                            });
+                            setSourceLabel("History");
+                            updatePhase("paused");
+                            setStatusDetail("Paused at saved position");
+                            setResumeSession(null);
+                            return;
+                        }
+                    } catch {
+                        // Regenerate if the cached WAV is no longer available.
+                    }
+                }
+                setText(entry.text);
+                setSourceLabel("History");
+                setResumeSession(null);
+                await startReading(entry.text, {
+                    origin: "history",
+                    historyId: entry.id,
+                    positionSec: entry.positionSec,
+                    title: entry.title,
+                    pdfPath: entry.pdfPath ?? undefined,
+                    pdfPage: entry.pdfPage ?? undefined,
+                    startPaused: true,
+                });
+            } catch (err) {
+                showNotice(`Could not open history entry: ${parseError(err).message}`);
+            }
+        },
+        [pushTrack, showNotice, startReading, updatePhase],
+    );
+
+    const openBookmark = useCallback(
+        async (id: string) => {
+            try {
+                const bookmark = await invoke<BookmarkDetail>("get_bookmark", { id });
+                setText(bookmark.text);
+                setSourceLabel("Bookmark");
+                await startReading(bookmark.text, {
+                    origin: "history",
+                    positionSec: bookmark.positionSec,
+                    title: bookmark.label,
+                    pdfPath: bookmark.pdfPath ?? undefined,
+                    pdfPage: bookmark.pdfPage ?? undefined,
+                    startPaused: true,
+                });
+            } catch (err) {
+                showNotice(`Could not open bookmark: ${parseError(err).message}`);
+            }
+        },
+        [showNotice, startReading],
+    );
+
+    const toggleFavorite = useCallback(
+        async (id: string) => {
+            try {
+                await invoke("toggle_history_favorite", { id });
+                refreshLibrary();
+            } catch (err) {
+                showNotice(`Could not update favorite: ${parseError(err).message}`);
+            }
+        },
+        [refreshLibrary, showNotice],
+    );
+
+    const deleteHistory = useCallback(
+        async (id: string) => {
+            try {
+                await invoke("delete_history_entry", { id });
+                if (tracksRef.current[currentIndexRef.current]?.historyId === id) {
+                    tracksRef.current = tracksRef.current.map((t) => (t.historyId === id ? { ...t, historyId: undefined } : t));
+                    setTracks(tracksRef.current);
+                }
+                refreshLibrary();
+            } catch (err) {
+                showNotice(`Could not delete history entry: ${parseError(err).message}`);
+            }
+        },
+        [refreshLibrary, showNotice],
+    );
+
+    const clearHistory = useCallback(
+        async (includeFavorites: boolean) => {
+            try {
+                await invoke("clear_history", { includeFavorites });
+                tracksRef.current = tracksRef.current.map((t) => ({ ...t, historyId: undefined }));
+                setTracks(tracksRef.current);
+                refreshLibrary();
+            } catch (err) {
+                showNotice(`Could not clear history: ${parseError(err).message}`);
+            }
+        },
+        [refreshLibrary, showNotice],
+    );
+
+    const deleteBookmark = useCallback(
+        async (id: string) => {
+            try {
+                await invoke("delete_bookmark", { id });
+                refreshLibrary();
+            } catch (err) {
+                showNotice(`Could not delete bookmark: ${parseError(err).message}`);
+            }
+        },
+        [refreshLibrary, showNotice],
+    );
+
+    const addBookmark = useCallback(async () => {
+        const current = tracksRef.current[currentIndexRef.current];
+        if (!current) return;
+        const sentenceIndex = Math.max(0, posStateRef.current.sentenceIndex);
+        const seg = current.segments?.[sentenceIndex];
+        const label = seg ? current.text.slice(seg.charStart, seg.charEnd).trim().slice(0, 100) || current.title : current.title;
+        try {
+            await invoke("add_bookmark", {
+                label,
+                text: current.text,
+                sentenceIndex,
+                positionSec: Math.max(0, posStateRef.current.positionSec),
+                charOffset: seg?.charStart ?? 0,
+                voiceKey: current.voiceKey ?? currentVoiceKey,
+                source: current.source ?? "typed",
+                audioPath: current.audioPath ?? null,
+                pdfPath: current.pdfPath ?? null,
+                pdfPage: current.pdfPage ?? null,
+            });
+            showNotice("Bookmark saved.");
+            refreshLibrary();
+        } catch (err) {
+            showNotice(`Could not save bookmark: ${parseError(err).message}`);
+        }
+    }, [currentVoiceKey, refreshLibrary, showNotice]);
+
+    const importPdf = useCallback(async () => {
+        try {
+            const picked = await invoke<string | null>("pick_pdf_path");
+            if (!picked) return;
+            updatePhase("extracting");
+            setStatusDetail("Importing PDF…");
+            const info = await invoke<PdfInfo>("import_pdf", { path: picked });
+            const pageData = await invoke<PdfPageText>("read_pdf_page", { pathOrKey: info.key, page: 1 });
+            setPdfInfo(info);
+            setPdfPage(1);
+            setText(pageData.text);
+            setSourceLabel(`PDF · ${pageData.title} p.1`);
+            setStatusDetail(`Page 1 of ${info.totalPages} ready`);
+            updatePhase(pageData.text.trim() ? "idle" : "error");
+            if (!pageData.text.trim()) setErrorMessage("This PDF appears to be scanned and OCR is unavailable.");
+        } catch (err) {
+            const info = parseError(err);
+            setErrorMessage(info.message);
+            updatePhase("error");
+            setStatusDetail("Could not import PDF");
+        }
+    }, [updatePhase]);
+
+    const selectPdfPage = useCallback(
+        async (page: number) => {
+            if (!pdfInfo) return;
+            try {
+                const data = await invoke<PdfPageText>("read_pdf_page", { pathOrKey: pdfInfo.key, page });
+                setPdfPage(data.page);
+                setText(data.text);
+                setSourceLabel(`PDF · ${data.title} p.${data.page}`);
+                setStatusDetail(`Page ${data.page} of ${data.totalPages} ready`);
+                if (phaseRef.current === "error") updatePhase("idle");
+            } catch (err) {
+                showNotice(`Could not read PDF page: ${parseError(err).message}`);
+            }
+        },
+        [pdfInfo, showNotice, updatePhase],
+    );
+
+    const readPdfPage = useCallback(() => {
+        if (!pdfInfo || !text.trim()) return;
+        void startReading(text, {
+            origin: "pdf",
+            title: `${pdfInfo.title} · p.${pdfPage}`,
+            pdfPath: pdfInfo.path,
+            pdfPage,
+        });
+    }, [pdfInfo, pdfPage, startReading, text]);
+
+    const togglePdfContinuous = useCallback(() => {
+        const next = !pdfContinuousRef.current;
+        setPdfContinuous(next);
+        pdfContinuousRef.current = next;
+        if (!next || !pdfInfo) return;
+        void (async () => {
+            for (let page = pdfPage; page <= pdfInfo.totalPages && pdfContinuousRef.current; page++) {
+                const data = await invoke<PdfPageText>("read_pdf_page", { pathOrKey: pdfInfo.key, page });
+                setPdfPage(data.page);
+                setText(data.text);
+                if (!data.text.trim()) continue;
+                await startReading(data.text, {
+                    origin: "pdf",
+                    title: `${pdfInfo.title} · p.${data.page}`,
+                    pdfPath: pdfInfo.path,
+                    pdfPage: data.page,
+                });
+                if (!pdfContinuousRef.current || phaseRef.current === "paused") break;
+                await new Promise<void>((resolve) => {
+                    const check = window.setInterval(() => {
+                        if (phaseRef.current !== "playing" && phaseRef.current !== "generating") {
+                            window.clearInterval(check);
+                            resolve();
+                        }
+                    }, 250);
+                });
+            }
+            pdfContinuousRef.current = false;
+            setPdfContinuous(false);
+        })().catch((err) => {
+            pdfContinuousRef.current = false;
+            setPdfContinuous(false);
+            showNotice(`PDF reading stopped: ${parseError(err).message}`);
+        });
+    }, [pdfInfo, pdfPage, showNotice, startReading]);
+
+    const exportMp3 = useCallback(async () => {
+        const current = tracksRef.current[currentIndexRef.current];
+        if (!current?.audioPath || exportProgress !== null) return;
+        setExportProgress(0);
+        try {
+            await invoke<string>("save_audio_mp3", { audioPath: current.audioPath, title: current.title });
+            showNotice("MP3 saved to Downloads.");
+        } catch (err) {
+            showNotice(`MP3 export failed: ${parseError(err).message}`);
+        } finally {
+            setExportProgress(null);
+        }
+    }, [exportProgress, showNotice]);
+
+    const previewVoice = useCallback(
+        async (voiceKey: string) => {
+            try {
+                const info = await invoke<{ audioPath: string }>("synthesize_preview", { voiceKey });
+                const audioData = await invoke<ArrayBuffer>("read_passage_wav", { audioPath: info.audioPath });
+                const bytes = audioData instanceof ArrayBuffer ? new Uint8Array(audioData) : new Uint8Array(audioData as unknown as ArrayBuffer);
+                const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+                const audio = new Audio(url);
+                audio.onended = () => URL.revokeObjectURL(url);
+                await audio.play();
+            } catch (err) {
+                showNotice(`Voice preview failed: ${parseError(err).message}`);
+            }
+        },
+        [showNotice],
+    );
 
     // In-app keyboard shortcuts.
     useEffect(() => {
@@ -611,6 +1091,19 @@ export function App() {
         [showNotice],
     );
 
+    const applyLanguageVoice = useCallback(
+        (voiceKey: string) => {
+            if (voiceKey.startsWith("kokoro:")) {
+                const id = Number(voiceKey.slice(7));
+                if (Number.isFinite(id)) void savePreferences({ speechEngine: "kokoro", kokoroSpeaker: id });
+            } else if (voiceKey.startsWith("piper:")) {
+                void savePreferences({ speechEngine: "piper", modelPath: voiceKey.slice(6) });
+            }
+            setLanguageSuggestion(null);
+        },
+        [savePreferences],
+    );
+
     const closeCard = useCallback(async () => {
         playerRef.current?.stop();
         try {
@@ -620,6 +1113,9 @@ export function App() {
             showNotice("Could not close the window.");
         }
     }, [isMini, showNotice]);
+
+    const activeTrack = currentIndex >= 0 && currentIndex < tracks.length ? tracks[currentIndex] : null;
+    const isBookmarked = !!activeHash && bookmarks.some((b) => b.contentHash === activeHash && b.sentenceIndex === activeSentenceIndex);
 
     return (
         <div className="w-full bg-transparent p-5 text-[#f5f5f3] select-none" data-phase={phase} data-mode={isMini ? "mini" : "card"} data-source={sourceLabel} data-status-detail={statusDetail}>
@@ -666,6 +1162,7 @@ export function App() {
                     defaultSpeed={settings?.speechSpeed ?? 1}
                     onSpeedChange={(speechSpeed) => void savePreferences({ speechSpeed })}
                     onPlaybackActivity={handlePlaybackActivity}
+                    onPositionChange={handlePositionChange}
                     statusLabel={PHASE_LABELS[phase]}
                     text={text}
                     onTextChange={handleTextChange}
@@ -677,91 +1174,167 @@ export function App() {
                     compact
                     textOpen={miniTextOpen}
                     onTextOpenChange={setMiniTextOpen}
-                    toolbar={
-                        <div className="mb-3 grid grid-cols-[minmax(0,1fr)_minmax(0,15rem)_auto] items-center gap-3">
-                            <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region title={statusDetail}>
-                                <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[linear-gradient(180deg,#3a3a3a_0%,#242424_100%)] shadow-[0_6px_12px_-4px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/8">
-                                    <span className="flex items-end gap-0.5">
-                                        <span className="h-1.5 w-0.5 rounded-full bg-[#eb5f2f]" />
-                                        <span className="h-2.5 w-0.5 rounded-full bg-[#eb5f2f]" />
-                                        <span className="h-1.75 w-0.5 rounded-full bg-[#eb5f2f]" />
-                                    </span>
-                                </span>
-                                <span className="truncate text-xs font-semibold tracking-[0.01em] text-[#d8d8d2]">Voltex</span>
-                            </div>
-                            <div className="min-w-0">{settings && <VoiceSelector settings={settings} voices={voices} onChange={(patch) => void savePreferences(patch)} />}</div>
-                            <div className="flex shrink-0 items-center gap-2">
-                                <Tooltip>
-                                    <TooltipTrigger
-                                        render={
-                                            <Button
-                                                variant="ghost"
-                                                size="icon"
-                                                className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
-                                                aria-label="Read from screen"
-                                                disabled={phase === "capturing" || phase === "extracting"}
-                                                onClick={isMini ? handleMiniCapture : () => void handleScreenRead("button")}
-                                            >
-                                                <ScanText />
-                                            </Button>
-                                        }
-                                    />
-                                    <TooltipContent side="bottom">
-                                        Read from screen <kbd>OCR</kbd>
-                                    </TooltipContent>
-                                </Tooltip>
-                                <Tooltip>
-                                    <TooltipTrigger
-                                        render={
-                                            <Button
-                                                variant="ghost"
-                                                size="icon"
-                                                className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
-                                                aria-label="Read selection"
-                                                disabled={phase === "capturing" || phase === "extracting"}
-                                                onClick={() => void handleReadSelection()}
-                                            >
-                                                <Highlighter />
-                                            </Button>
-                                        }
-                                    />
-                                    <TooltipContent side="bottom">
-                                        Read selection <kbd>{shortcutDisplay}</kbd>
-                                    </TooltipContent>
-                                </Tooltip>
-                                <Tooltip>
-                                    <TooltipTrigger
-                                        render={
-                                            <Button
-                                                variant="ghost"
-                                                size="icon"
-                                                className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
-                                                aria-label="Settings"
-                                                aria-expanded={settingsOpen}
-                                                onClick={() => setSettingsOpen((open) => !open)}
-                                            >
-                                                <Settings2 />
-                                            </Button>
-                                        }
-                                    />
-                                    <TooltipContent side="bottom">{hotkey?.message ?? "Settings"}</TooltipContent>
-                                </Tooltip>
-                                <Tooltip>
-                                    <TooltipTrigger
-                                        render={
-                                            <Button variant="ghost" size="icon" className="text-[#9a9a94] hover:bg-white/6 hover:text-white" aria-label="Close window" onClick={() => void closeCard()}>
-                                                <X />
-                                            </Button>
-                                        }
-                                    />
-                                    <TooltipContent side="bottom" align="end">
-                                        {isMini ? "Close" : "Hide window"}
-                                    </TooltipContent>
-                                </Tooltip>
-                            </div>
-                        </div>
+                    exportProgress={exportProgress}
+                    onExportMp3={() => void exportMp3()}
+                    languageSuggestion={languageSuggestion}
+                    onApplyLanguageVoice={applyLanguageVoice}
+                    onDismissLanguageSuggestion={() => setLanguageSuggestion(null)}
+                    library={
+                        isMini
+                            ? undefined
+                            : {
+                                  open: libraryOpen,
+                                  onOpenChange: setLibraryOpen,
+                                  tab: libraryTab,
+                                  onTabChange: setLibraryTab,
+                                  history,
+                                  bookmarks,
+                                  activeEntryId: activeTrack?.historyId,
+                                  activeSentenceIndex,
+                                  bookmarked: isBookmarked,
+                                  onOpenHistory: (id) => void openHistoryEntry(id),
+                                  onDeleteHistory: (id) => void deleteHistory(id),
+                                  onClearHistory: (includeFavorites) => void clearHistory(includeFavorites),
+                                  onToggleFavorite: (id) => void toggleFavorite(id),
+                                  onOpenBookmark: (id) => void openBookmark(id),
+                                  onDeleteBookmark: (id) => void deleteBookmark(id),
+                                  onAddBookmark: () => void addBookmark(),
+                              }
                     }
-                    settingsPanel={settingsOpen && settings ? <SettingsDialog initialSettings={settings} onClose={() => setSettingsOpen(false)} onSave={savePreferences} /> : null}
+                    pdf={
+                        isMini
+                            ? undefined
+                            : {
+                                  info: pdfInfo,
+                                  page: pdfPage,
+                                  continuous: pdfContinuous,
+                                  onImport: () => void importPdf(),
+                                  onSelectPage: (page) => void selectPdfPage(page),
+                                  onReadPage: readPdfPage,
+                                  onToggleContinuous: togglePdfContinuous,
+                              }
+                    }
+                    toolbar={
+                        <>
+                            {!isMini && resumeSession && (
+                                <div
+                                    className="mb-3 flex items-center gap-2 rounded-2xl bg-[#1b1b1b] px-3 py-2 text-xs text-[#f3f3f1] shadow-[0_14px_28px_-10px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] ring-1 ring-white/8"
+                                    data-part="resume-banner"
+                                >
+                                    <span className="min-w-0 flex-1 truncate">
+                                        Resume “{resumeSession.entry.title}” at {formatTime(resumeSession.session.positionSec)}
+                                    </span>
+                                    <Button variant="default" size="xs" className="shrink-0 rounded-full px-3" onClick={() => void openHistoryEntry(resumeSession.session.entryId)}>
+                                        Resume
+                                    </Button>
+                                    <Button variant="ghost" size="icon-xs" className="shrink-0 text-[#9a9a94]" onClick={() => setResumeSession(null)} aria-label="Dismiss resume banner">
+                                        <X />
+                                    </Button>
+                                </div>
+                            )}
+                            <div className="mb-3 grid grid-cols-[minmax(0,1fr)_minmax(0,15rem)_auto] items-center gap-3">
+                                <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region title={statusDetail}>
+                                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[linear-gradient(180deg,#3a3a3a_0%,#242424_100%)] shadow-[0_6px_12px_-4px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/8">
+                                        <span className="flex items-end gap-0.5">
+                                            <span className="h-1.5 w-0.5 rounded-full bg-[#eb5f2f]" />
+                                            <span className="h-2.5 w-0.5 rounded-full bg-[#eb5f2f]" />
+                                            <span className="h-1.75 w-0.5 rounded-full bg-[#eb5f2f]" />
+                                        </span>
+                                    </span>
+                                    <span className="truncate text-xs font-semibold tracking-[0.01em] text-[#d8d8d2]">Voltex</span>
+                                </div>
+                                <div className="min-w-0">{settings && <VoiceSelector settings={settings} voices={voices} onChange={(patch) => void savePreferences(patch)} />}</div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                    <Tooltip>
+                                        <TooltipTrigger
+                                            render={
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
+                                                    aria-label="Read from screen"
+                                                    disabled={phase === "capturing" || phase === "extracting"}
+                                                    onClick={isMini ? handleMiniCapture : () => void handleScreenRead("button")}
+                                                >
+                                                    <ScanText />
+                                                </Button>
+                                            }
+                                        />
+                                        <TooltipContent side="bottom">
+                                            Read from screen <kbd>OCR</kbd>
+                                        </TooltipContent>
+                                    </Tooltip>
+                                    <Tooltip>
+                                        <TooltipTrigger
+                                            render={
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
+                                                    aria-label="Read selection"
+                                                    disabled={phase === "capturing" || phase === "extracting"}
+                                                    onClick={() => void handleReadSelection()}
+                                                >
+                                                    <Highlighter />
+                                                </Button>
+                                            }
+                                        />
+                                        <TooltipContent side="bottom">
+                                            Read selection <kbd>{shortcutDisplay}</kbd>
+                                        </TooltipContent>
+                                    </Tooltip>
+                                    <Tooltip>
+                                        <TooltipTrigger
+                                            render={
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
+                                                    aria-label="Settings"
+                                                    aria-expanded={settingsOpen}
+                                                    onClick={() => setSettingsOpen((open) => !open)}
+                                                >
+                                                    <Settings2 />
+                                                </Button>
+                                            }
+                                        />
+                                        <TooltipContent side="bottom">{hotkey?.message ?? "Settings"}</TooltipContent>
+                                    </Tooltip>
+                                    <Tooltip>
+                                        <TooltipTrigger
+                                            render={
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="text-[#9a9a94] hover:bg-white/6 hover:text-white"
+                                                    aria-label="Close window"
+                                                    onClick={() => void closeCard()}
+                                                >
+                                                    <X />
+                                                </Button>
+                                            }
+                                        />
+                                        <TooltipContent side="bottom" align="end">
+                                            {isMini ? "Close" : "Hide window"}
+                                        </TooltipContent>
+                                    </Tooltip>
+                                </div>
+                            </div>
+                        </>
+                    }
+                    settingsPanel={
+                        settingsOpen && settings ? (
+                            <SettingsDialog
+                                initialSettings={settings}
+                                onClose={() => setSettingsOpen(false)}
+                                onSave={savePreferences}
+                                voices={voices}
+                                rules={rules}
+                                onRulesChange={setRules}
+                                onPreviewVoice={previewVoice}
+                            />
+                        ) : null
+                    }
                 />
             </div>
         </div>

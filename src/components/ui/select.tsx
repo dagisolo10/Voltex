@@ -38,11 +38,21 @@ function SelectContent({
     align = "center",
     alignOffset = 0,
     alignItemWithTrigger = false,
+    portalContainer,
     ...props
-}: SelectPrimitive.Popup.Props & Pick<SelectPrimitive.Positioner.Props, "align" | "alignOffset" | "side" | "sideOffset" | "alignItemWithTrigger">) {
+}: SelectPrimitive.Popup.Props &
+    Pick<SelectPrimitive.Positioner.Props, "align" | "alignOffset" | "side" | "sideOffset" | "alignItemWithTrigger"> & { portalContainer?: HTMLElement | ShadowRoot | null }) {
     return (
-        <SelectPrimitive.Portal>
-            <SelectPrimitive.Positioner side={side} sideOffset={sideOffset} align={align} alignOffset={alignOffset} alignItemWithTrigger={alignItemWithTrigger} className="isolate z-50">
+        <SelectPrimitive.Portal container={portalContainer}>
+            <SelectPrimitive.Positioner
+                data-slot="select-positioner"
+                side={side}
+                sideOffset={sideOffset}
+                align={align}
+                alignOffset={alignOffset}
+                alignItemWithTrigger={alignItemWithTrigger}
+                className="isolate z-50"
+            >
                 <SelectPrimitive.Popup
                     data-slot="select-content"
                     data-align-trigger={alignItemWithTrigger}
@@ -76,7 +86,7 @@ function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Prop
             {...props}
         >
             <SelectPrimitive.ItemText className="flex min-w-0 flex-1 gap-2 whitespace-nowrap">{children}</SelectPrimitive.ItemText>
-            <SelectPrimitive.ItemIndicator render={<span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center" />}>
+            <SelectPrimitive.ItemIndicator data-slot="select-indicator" render={<span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center" />}>
                 <CheckIcon className="pointer-events-none" />
             </SelectPrimitive.ItemIndicator>
         </SelectPrimitive.Item>

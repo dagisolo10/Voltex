@@ -5,13 +5,58 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { clamp, formatTime } from "@/lib/format";
+import type { BookmarkSummary, HistorySummary, LanguageGuess, PdfInfo } from "@/lib/library";
+import { formatRelativeTime } from "@/lib/library";
+import { findActiveSegment, type SegmentTiming } from "@/lib/passages";
 import { decodeWavPcm, PcmSpectrumAnalyzer, type SpectrumSource } from "@/lib/pcm-spectrum";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ChevronDown, ChevronUp, Download, Highlighter, Loader2, Pause, Play, Repeat, RotateCcw, ScanText, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX, X } from "lucide-react";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactElement, type ReactNode } from "react";
+import {
+    Bookmark,
+    Check,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    ChevronUp,
+    Download,
+    FileText,
+    Globe2,
+    Highlighter,
+    Library,
+    Loader2,
+    Pause,
+    Pencil,
+    Play,
+    Repeat,
+    RotateCcw,
+    ScanText,
+    Search,
+    SkipBack,
+    SkipForward,
+    Square,
+    Star,
+    Trash2,
+    Volume1,
+    Volume2,
+    VolumeX,
+    X,
+} from "lucide-react";
+import {
+    forwardRef,
+    useCallback,
+    useEffect,
+    useImperativeHandle,
+    useMemo,
+    useRef,
+    useState,
+    type CSSProperties,
+    type KeyboardEvent,
+    type PointerEvent,
+    type ReactElement,
+    type ReactNode,
+} from "react";
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-const INITIAL_VOLUME = 0.85;
+const INITIAL_VOLUME = 1;
 
 // Convex, raised surfaces ("bump towards you" depth shadows) — matched to extension.
 const RAISED_ICON_CLASS =
@@ -50,6 +95,14 @@ export interface PlayerTrack {
     title: string;
     subtitle: string;
     src: string;
+    text?: string;
+    segments?: SegmentTiming[];
+    historyId?: string;
+    audioPath?: string;
+    pdfPath?: string;
+    pdfPage?: number;
+    startPaused?: boolean;
+    startPositionSec?: number;
 }
 
 export interface AudioPlayerHandle {
@@ -58,6 +111,36 @@ export interface AudioPlayerHandle {
     togglePlay: () => void;
     stop: () => void;
     restart: () => void;
+    seekTo: (seconds: number) => void;
+}
+
+export interface AudioPlayerLibraryProps {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    tab: "history" | "bookmarks";
+    onTabChange: (tab: "history" | "bookmarks") => void;
+    history: HistorySummary[];
+    bookmarks: BookmarkSummary[];
+    activeEntryId?: string;
+    activeSentenceIndex: number;
+    bookmarked: boolean;
+    onOpenHistory: (id: string) => void;
+    onDeleteHistory: (id: string) => void;
+    onClearHistory: (includeFavorites: boolean) => void;
+    onToggleFavorite: (id: string) => void;
+    onOpenBookmark: (id: string) => void;
+    onDeleteBookmark: (id: string) => void;
+    onAddBookmark: () => void;
+}
+
+export interface AudioPlayerPdfProps {
+    info: PdfInfo | null;
+    page: number;
+    continuous: boolean;
+    onImport: () => void;
+    onSelectPage: (page: number) => void;
+    onReadPage: () => void;
+    onToggleContinuous: () => void;
 }
 
 export interface AudioPlayerProps {
@@ -66,6 +149,7 @@ export interface AudioPlayerProps {
     onSelectTrack: (index: number) => void;
     defaultSpeed?: number;
     onPlaybackActivity?: (activity: PlaybackActivity) => void;
+    onPositionChange?: (positionSec: number, sentenceIndex: number, isPlaying: boolean) => void;
     /** Exact application state label (Idle, Playing, Paused, Generating speech, etc.). */
     statusLabel?: string;
     text?: string;
@@ -81,6 +165,13 @@ export interface AudioPlayerProps {
     toolbar?: ReactNode;
     settingsPanel?: ReactNode;
     onSpeedChange?: (speed: number) => void;
+    library?: AudioPlayerLibraryProps;
+    pdf?: AudioPlayerPdfProps;
+    exportProgress?: number | null;
+    onExportMp3?: () => void;
+    languageSuggestion?: LanguageGuess | null;
+    onApplyLanguageVoice?: (voiceKey: string) => void;
+    onDismissLanguageSuggestion?: () => void;
 }
 
 function parseInvokeError(err: unknown): string {
@@ -110,6 +201,14 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
         toolbar,
         settingsPanel,
         onSpeedChange,
+        onPositionChange,
+        library,
+        pdf,
+        exportProgress = null,
+        onExportMp3,
+        languageSuggestion,
+        onApplyLanguageVoice,
+        onDismissLanguageSuggestion,
     },
     ref,
 ) {
@@ -123,10 +222,15 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
     const loadedTrackIdRef = useRef<string | null>(null);
     const pcmLoadTokenRef = useRef(0);
     const downloadTimerRef = useRef<number | null>(null);
+    const activeSegmentRef = useRef(-1);
+    const readContainerRef = useRef<HTMLDivElement | null>(null);
+    const pendingStartRef = useRef<{ positionSec: number; paused: boolean } | null>(null);
 
     const analyserRef = useRef<SpectrumSource | null>(null);
     const activityCallbackRef = useRef(onPlaybackActivity);
     activityCallbackRef.current = onPlaybackActivity;
+    const positionCallbackRef = useRef(onPositionChange);
+    positionCallbackRef.current = onPositionChange;
 
     const currentTrack = currentIndex >= 0 && currentIndex < tracks.length ? tracks[currentIndex] : null;
     const hasPrev = currentIndex > 0;
@@ -143,6 +247,12 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
     const [playbackRate, setPlaybackRate] = useState(() => (PLAYBACK_RATES.includes(defaultSpeed) ? defaultSpeed : clamp(defaultSpeed || 1, 0.5, 2)));
     const [playbackError, setPlaybackError] = useState<string | null>(null);
     const [downloadState, setDownloadState] = useState<"idle" | "saving" | "saved">("idle");
+    const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+    const [activeSegmentIndex, setActiveSegmentIndex] = useState(-1);
+    const [readViewMode, setReadViewMode] = useState(true);
+    const [showSentenceBar, setShowSentenceBar] = useState(true);
+    const [historyQuery, setHistoryQuery] = useState("");
+    const [confirmClear, setConfirmClear] = useState(false);
 
     const [internalTextOpen, setInternalTextOpen] = useState(false);
     const isTextOpen = textOpenProp ?? internalTextOpen;
@@ -157,6 +267,25 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
     const emitActivity = useCallback((activity: PlaybackActivity) => {
         activityCallbackRef.current?.(activity);
     }, []);
+
+    const reportPosition = useCallback(
+        (seconds: number, isPlaying: boolean) => {
+            const segment = findActiveSegment(currentTrack?.segments, seconds);
+            positionCallbackRef.current?.(seconds, Math.max(0, segment), isPlaying);
+        },
+        [currentTrack?.segments],
+    );
+
+    const syncActiveSegment = useCallback(
+        (time: number) => {
+            const next = findActiveSegment(currentTrack?.segments, time);
+            if (next !== activeSegmentRef.current) {
+                activeSegmentRef.current = next;
+                setActiveSegmentIndex(next);
+            }
+        },
+        [currentTrack?.segments],
+    );
 
     // Direct <audio> output (no MediaElementSource) keeps WebKitGTK's clock exact;
     // live EQ bars come from a PCM FFT + RMS analyzer fed by audio.currentTime.
@@ -192,8 +321,9 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
         setCurrentTime(0);
         setIsPlaying(false);
         setIsEnded(false);
+        syncActiveSegment(0);
         emitActivity("idle");
-    }, [emitActivity]);
+    }, [emitActivity, syncActiveSegment]);
 
     const restartPlayback = useCallback(() => {
         const audio = audioRef.current;
@@ -206,10 +336,11 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
         }
         setCurrentTime(0);
         setIsEnded(false);
+        syncActiveSegment(0);
         audio.play().catch(() => {
             setPlaybackError("Could not restart audio playback.");
         });
-    }, [currentTrack]);
+    }, [currentTrack, syncActiveSegment]);
 
     const seekTo = useCallback(
         (seconds: number) => {
@@ -220,9 +351,11 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             const target = clamp(seconds, 0, dur);
             audio.currentTime = target;
             setCurrentTime(target);
+            syncActiveSegment(target);
+            reportPosition(target, !audio.paused);
             if (target < dur - 0.05) setIsEnded(false);
         },
-        [currentTrack, duration],
+        [currentTrack, duration, reportPosition, syncActiveSegment],
     );
 
     useImperativeHandle(
@@ -238,8 +371,9 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             },
             stop: stopPlayback,
             restart: restartPlayback,
+            seekTo,
         }),
-        [currentTrack, pausePlayback, restartPlayback, safePlay, stopPlayback],
+        [currentTrack, pausePlayback, restartPlayback, safePlay, seekTo, stopPlayback],
     );
 
     // Sync volume / speed / repeat to the underlying element.
@@ -283,13 +417,36 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
 
         const handleLoadedMetadata = () => {
             if (Number.isFinite(audio.duration)) setDuration(audio.duration);
+            const pending = pendingStartRef.current;
+            if (pending) {
+                pendingStartRef.current = null;
+                const target = clamp(pending.positionSec, 0, Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : pending.positionSec);
+                try {
+                    audio.currentTime = target;
+                } catch {
+                    // Metadata may not be seekable yet.
+                }
+                setCurrentTime(audio.currentTime);
+                syncActiveSegment(audio.currentTime);
+                reportPosition(audio.currentTime, false);
+                if (pending.paused) {
+                    audio.pause();
+                    emitActivity("paused");
+                }
+                return;
+            }
             setCurrentTime(audio.currentTime);
+            syncActiveSegment(audio.currentTime);
         };
         const handleDurationChange = () => {
             if (Number.isFinite(audio.duration)) setDuration(audio.duration);
         };
         const handleTimeUpdate = () => {
-            if (!isScrubbingRef.current) setCurrentTime(audio.currentTime);
+            if (!isScrubbingRef.current) {
+                setCurrentTime(audio.currentTime);
+                syncActiveSegment(audio.currentTime);
+                reportPosition(audio.currentTime, true);
+            }
         };
         const handlePlay = () => {
             setIsPlaying(true);
@@ -301,14 +458,16 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             if (audio.ended) return;
             if (expectedSrcRef.current !== "" && audio.src !== expectedSrcRef.current) return;
             setIsPlaying(false);
+            reportPosition(audio.currentTime, false);
             emitActivity(explicitStopRef.current ? "idle" : "paused");
         };
         const handleEnded = () => {
             setIsPlaying(false);
             setIsEnded(true);
-            if (Number.isFinite(audio.duration)) {
-                setCurrentTime(audio.duration);
-            }
+            const end = Number.isFinite(audio.duration) ? audio.duration : audio.currentTime;
+            setCurrentTime(end);
+            syncActiveSegment(end);
+            reportPosition(end, false);
             emitActivity("ended");
         };
         const handleVolumeChange = () => {
@@ -348,7 +507,7 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             audio.removeEventListener("ratechange", handleRateChange);
             audio.removeEventListener("error", handleError);
         };
-    }, [emitActivity]);
+    }, [emitActivity, reportPosition, syncActiveSegment]);
 
     // Load a new selected passage and play it.
     useEffect(() => {
@@ -365,11 +524,16 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             setIsPlaying(false);
             setCurrentTime(0);
             setDuration(0);
+            activeSegmentRef.current = -1;
+            setActiveSegmentIndex(-1);
             return;
         }
         if (loadedTrackIdRef.current === currentTrack.id) return;
 
         loadedTrackIdRef.current = currentTrack.id;
+        activeSegmentRef.current = -1;
+        setActiveSegmentIndex(-1);
+        if (currentTrack.segments?.length) setReadViewMode(true);
         const pcmToken = ++pcmLoadTokenRef.current;
         // Decode PCM once for the real-time FFT spectrum bars (and exact duration fallback).
         fetch(currentTrack.src)
@@ -396,17 +560,22 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
         setCurrentTime(0);
         setDuration(0);
 
+        pendingStartRef.current = currentTrack.startPaused ? { positionSec: currentTrack.startPositionSec ?? 0, paused: true } : null;
         audio.pause();
         audio.src = currentTrack.src;
         audio.load();
         audio.playbackRate = playbackRate;
         audio.volume = volume;
         audio.muted = isMuted;
-        audio.play().catch((err: unknown) => {
-            if (err instanceof DOMException && err.name === "AbortError") return;
-            // Autoplay may be deferred by webview policy; keep track ready for Play.
+        if (currentTrack.startPaused) {
             emitActivity("paused");
-        });
+        } else {
+            audio.play().catch((err: unknown) => {
+                if (err instanceof DOMException && err.name === "AbortError") return;
+                // Autoplay may be deferred by webview policy; keep track ready for Play.
+                emitActivity("paused");
+            });
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentTrack?.id]);
 
@@ -420,14 +589,18 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             if (audio && !audio.paused) {
                 if (now - lastPaint >= 40) {
                     lastPaint = now;
-                    if (!isScrubbingRef.current) setCurrentTime(audio.currentTime);
+                    if (!isScrubbingRef.current) {
+                        setCurrentTime(audio.currentTime);
+                        syncActiveSegment(audio.currentTime);
+                        reportPosition(audio.currentTime, true);
+                    }
                 }
                 raf = requestAnimationFrame(tick);
             }
         };
         raf = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(raf);
-    }, [isPlaying]);
+    }, [isPlaying, reportPosition, syncActiveSegment]);
 
     // Mouse wheel over the volume control adjusts volume smoothly.
     useEffect(() => {
@@ -446,6 +619,48 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
 
     const ratio = duration > 0 ? clamp(currentTime / duration, 0, 1) : 0;
     const effectiveVolume = isMuted ? 0 : volume;
+    const segments = currentTrack?.segments;
+    const passageText = currentTrack?.text ?? text;
+    const activeSegment = activeSegmentIndex >= 0 ? segments?.[activeSegmentIndex] : undefined;
+    const highlightedSentence = activeSegment ? passageText.slice(activeSegment.charStart, activeSegment.charEnd) : "";
+
+    const readParts = useMemo(() => {
+        if (!segments?.length || !passageText) return [];
+        const parts: Array<{ kind: "gap" | "sentence"; text: string; index: number; startSec: number }> = [];
+        let cursor = 0;
+        for (const seg of segments) {
+            if (seg.charStart > cursor) {
+                parts.push({ kind: "gap", text: passageText.slice(cursor, seg.charStart), index: seg.index, startSec: seg.startSec });
+            }
+            parts.push({
+                kind: "sentence",
+                text: passageText.slice(seg.charStart, seg.charEnd),
+                index: seg.index,
+                startSec: seg.startSec,
+            });
+            cursor = seg.charEnd;
+        }
+        if (cursor < passageText.length) {
+            parts.push({ kind: "gap", text: passageText.slice(cursor), index: -1, startSec: 0 });
+        }
+        return parts;
+    }, [passageText, segments]);
+
+    useEffect(() => {
+        if (!isTextOpen || !readViewMode || activeSegmentIndex < 0) return;
+        const container = readContainerRef.current;
+        const el = container?.querySelector<HTMLElement>(`[data-segment-index="${activeSegmentIndex}"]`);
+        if (!container || !el) return;
+        const containerRect = container.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const top = elRect.top - containerRect.top + container.scrollTop;
+        const bottom = top + elRect.height;
+        const viewTop = container.scrollTop;
+        const viewBottom = viewTop + container.clientHeight;
+        if (top < viewTop + 16 || bottom > viewBottom - 16) {
+            container.scrollTo({ top: Math.max(0, top - container.clientHeight * 0.3), behavior: "smooth" });
+        }
+    }, [activeSegmentIndex, isTextOpen, readViewMode]);
 
     const seekFromClientX = (clientX: number) => {
         const track = seekTrackRef.current;
@@ -537,6 +752,7 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
 
     const handleDownload = async () => {
         if (!currentTrack || downloadState === "saving") return;
+        setDownloadMenuOpen(false);
         setDownloadState("saving");
         try {
             const res = await fetch(currentTrack.src);
@@ -558,6 +774,17 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
         }
     };
 
+    const handleExportMp3 = () => {
+        setDownloadMenuOpen(false);
+        onExportMp3?.();
+    };
+
+    const filteredHistory = useMemo(() => {
+        const q = historyQuery.trim().toLowerCase();
+        if (!q) return library?.history ?? [];
+        return (library?.history ?? []).filter((item) => item.title.toLowerCase().includes(q) || item.source.toLowerCase().includes(q));
+    }, [historyQuery, library?.history]);
+
     const VolumeIcon = effectiveVolume === 0 ? VolumeX : effectiveVolume < 0.45 ? Volume1 : Volume2;
     const resolvedStatusLabel = statusLabel ?? (isPlaying ? "Playing" : currentTrack ? (isEnded ? "Idle" : "Paused") : "Idle");
     const statusDotColor = isPlaying
@@ -578,10 +805,226 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             data-current-time={currentTime.toFixed(3)}
             data-duration={duration.toFixed(3)}
             data-text-open={isTextOpen}
+            data-active-segment={activeSegmentIndex}
         >
             <Card className="relative w-full gap-0 overflow-visible rounded-[22px] px-5 pt-4 pb-2 text-[#f5f5f3] ring-0" style={CARD_STYLE}>
                 {toolbar}
                 {settingsPanel}
+                {languageSuggestion?.reliable && languageSuggestion.suggestedVoice && onApplyLanguageVoice && (
+                    <div className="mb-2 flex items-center gap-2 rounded-xl bg-[#232323] px-3 py-2 text-[11px] text-[#d8d8d2] ring-1 ring-white/6" data-part="language-suggestion">
+                        <Globe2 size={13} className="shrink-0 text-[#eb5f2f]" />
+                        <span className="min-w-0 flex-1 truncate">
+                            Detected {languageSuggestion.name} ({Math.round(languageSuggestion.confidence * 100)}%) · {languageSuggestion.reason}
+                        </span>
+                        <Button variant="outline" size="xs" className="shrink-0 rounded-full px-2.5" onClick={() => onApplyLanguageVoice(languageSuggestion.suggestedVoice!)}>
+                            Use voice
+                        </Button>
+                        {onDismissLanguageSuggestion && (
+                            <Button variant="ghost" size="icon-xs" className="shrink-0 text-[#9a9a94]" onClick={onDismissLanguageSuggestion} aria-label="Dismiss language suggestion">
+                                <X />
+                            </Button>
+                        )}
+                    </div>
+                )}
+                {pdf && (
+                    <div className="mb-2 rounded-2xl bg-[#232323] p-2.5 shadow-[0_10px_22px_-6px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-white/6" data-part="pdf-panel">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5 text-xs text-[#d8d8d2]">
+                                <FileText size={13} className="shrink-0 text-[#eb5f2f]" />
+                                <span className="truncate" title={pdf.info?.path}>
+                                    {pdf.info?.title ?? "No PDF imported"}
+                                </span>
+                            </div>
+                            <Button variant="outline" size="xs" className="shrink-0 rounded-full px-2.5" onClick={pdf.onImport}>
+                                Open PDF
+                            </Button>
+                        </div>
+                        {pdf.info && (
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 text-[11px] text-[#b8b8b2] tabular-nums">
+                                    <Button
+                                        variant="outline"
+                                        size="icon-xs"
+                                        className="rounded-full"
+                                        onClick={() => pdf.onSelectPage(Math.max(1, pdf.page - 1))}
+                                        disabled={pdf.page <= 1}
+                                        aria-label="Previous PDF page"
+                                    >
+                                        <ChevronLeft />
+                                    </Button>
+                                    <span>
+                                        Page {pdf.page} / {pdf.info.totalPages}
+                                    </span>
+                                    <Button
+                                        variant="outline"
+                                        size="icon-xs"
+                                        className="rounded-full"
+                                        onClick={() => pdf.onSelectPage(Math.min(pdf.info?.totalPages ?? pdf.page, pdf.page + 1))}
+                                        disabled={pdf.page >= (pdf.info?.totalPages ?? 1)}
+                                        aria-label="Next PDF page"
+                                    >
+                                        <ChevronRight />
+                                    </Button>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <Button variant={pdf.continuous ? "default" : "outline"} size="xs" className="rounded-full px-2.5" onClick={pdf.onToggleContinuous} aria-pressed={pdf.continuous}>
+                                        {pdf.continuous ? "Continuous on" : "Read all"}
+                                    </Button>
+                                    <Button variant="default" size="xs" className="rounded-full px-2.5" onClick={pdf.onReadPage}>
+                                        Read page
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+                {library?.open && (
+                    <div
+                        className="mt-1 mb-2 rounded-2xl bg-[#232323] p-2.5 shadow-[0_10px_22px_-6px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-white/6"
+                        data-part="library-panel"
+                    >
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1" role="tablist" aria-label="Library">
+                                <Button
+                                    variant={library.tab === "history" ? "default" : "ghost"}
+                                    size="xs"
+                                    className="rounded-full px-3"
+                                    onClick={() => library.onTabChange("history")}
+                                    role="tab"
+                                    aria-selected={library.tab === "history"}
+                                >
+                                    History ({library.history.length})
+                                </Button>
+                                <Button
+                                    variant={library.tab === "bookmarks" ? "default" : "ghost"}
+                                    size="xs"
+                                    className="rounded-full px-3"
+                                    onClick={() => library.onTabChange("bookmarks")}
+                                    role="tab"
+                                    aria-selected={library.tab === "bookmarks"}
+                                >
+                                    Bookmarks ({library.bookmarks.length})
+                                </Button>
+                            </div>
+                            <Button variant="ghost" size="icon-xs" className="text-[#9a9a94] hover:text-white" onClick={() => library.onOpenChange(false)} aria-label="Close library">
+                                <X />
+                            </Button>
+                        </div>
+                        {library.tab === "history" ? (
+                            <div className="mt-2 space-y-2">
+                                <div className="flex items-center gap-1.5">
+                                    <div className="relative min-w-0 flex-1">
+                                        <Search size={12} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[#85857f]" />
+                                        <input
+                                            value={historyQuery}
+                                            onChange={(e) => setHistoryQuery(e.target.value)}
+                                            placeholder="Search history…"
+                                            aria-label="Search history"
+                                            className="h-7 w-full rounded-full bg-[#1a1a1a] pr-2.5 pl-7 text-[11px] text-[#f0f0ee] ring-1 ring-white/8 outline-none placeholder:text-[#7f7f79] focus:ring-[#eb5f2f]/50"
+                                        />
+                                    </div>
+                                    {confirmClear ? (
+                                        <div className="flex shrink-0 items-center gap-1">
+                                            <Button
+                                                variant="outline"
+                                                size="xs"
+                                                className="rounded-full px-2"
+                                                onClick={() => {
+                                                    library.onClearHistory(false);
+                                                    setConfirmClear(false);
+                                                }}
+                                            >
+                                                Keep favorites
+                                            </Button>
+                                            <Button
+                                                variant="destructive"
+                                                size="xs"
+                                                className="rounded-full px-2"
+                                                onClick={() => {
+                                                    library.onClearHistory(true);
+                                                    setConfirmClear(false);
+                                                }}
+                                            >
+                                                Clear all
+                                            </Button>
+                                            <Button variant="ghost" size="icon-xs" onClick={() => setConfirmClear(false)} aria-label="Cancel clear">
+                                                <X />
+                                            </Button>
+                                        </div>
+                                    ) : (
+                                        <Button variant="outline" size="xs" className="shrink-0 rounded-full px-2.5" onClick={() => setConfirmClear(true)} disabled={library.history.length === 0}>
+                                            Clear
+                                        </Button>
+                                    )}
+                                </div>
+                                <div className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+                                    {filteredHistory.length === 0 ? (
+                                        <p className="py-3 text-center text-[11px] text-[#85857f]">No matching passages yet.</p>
+                                    ) : (
+                                        filteredHistory.map((item) => (
+                                            <div
+                                                key={item.id}
+                                                className={`flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-[11px] ${library.activeEntryId === item.id ? "bg-[#eb5f2f]/14 ring-1 ring-[#eb5f2f]/30" : "bg-[#1a1a1a] ring-1 ring-white/6"}`}
+                                            >
+                                                <button type="button" onClick={() => library.onOpenHistory(item.id)} className="flex min-w-0 flex-1 flex-col text-left" title={item.title}>
+                                                    <span className="truncate font-medium text-[#e8e8e4]">{item.title}</span>
+                                                    <span className="truncate text-[10px] text-[#8f8f89]">
+                                                        {formatRelativeTime(item.lastPlayedAtMs)} · {formatTime(item.positionSec)} · {item.source}
+                                                    </span>
+                                                </button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon-xs"
+                                                    className={item.favorite ? "shrink-0 text-[#eb5f2f]" : "shrink-0 text-[#85857f] hover:text-white"}
+                                                    onClick={() => library.onToggleFavorite(item.id)}
+                                                    aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"}
+                                                    aria-pressed={item.favorite}
+                                                >
+                                                    <Star size={12} fill={item.favorite ? "currentColor" : "none"} />
+                                                </Button>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon-xs"
+                                                    className="shrink-0 text-[#85857f] hover:text-[#ff7a6a]"
+                                                    onClick={() => library.onDeleteHistory(item.id)}
+                                                    aria-label="Delete history entry"
+                                                >
+                                                    <Trash2 size={12} />
+                                                </Button>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="mt-2 max-h-44 space-y-1 overflow-y-auto pr-0.5">
+                                {library.bookmarks.length === 0 ? (
+                                    <p className="py-3 text-center text-[11px] text-[#85857f]">No bookmarks yet — save a sentence while reading.</p>
+                                ) : (
+                                    library.bookmarks.map((item) => (
+                                        <div key={item.id} className="flex items-center gap-1.5 rounded-xl bg-[#1a1a1a] px-2 py-1.5 text-[11px] ring-1 ring-white/6">
+                                            <button type="button" onClick={() => library.onOpenBookmark(item.id)} className="flex min-w-0 flex-1 flex-col text-left" title={item.label}>
+                                                <span className="truncate font-medium text-[#e8e8e4]">{item.label}</span>
+                                                <span className="truncate text-[10px] text-[#8f8f89]">
+                                                    Sentence {item.sentenceIndex + 1} · {formatTime(item.positionSec)} · {formatRelativeTime(item.createdAtMs)}
+                                                </span>
+                                            </button>
+                                            <Button
+                                                variant="ghost"
+                                                size="icon-xs"
+                                                className="shrink-0 text-[#85857f] hover:text-[#ff7a6a]"
+                                                onClick={() => library.onDeleteBookmark(item.id)}
+                                                aria-label="Delete bookmark"
+                                            >
+                                                <Trash2 size={12} />
+                                            </Button>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        )}
+                    </div>
+                )}
                 {/* Header: title + live status subtitle */}
                 <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
@@ -597,21 +1040,97 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                             </span>
                         </div>
                     </div>
-                    {isBusy && onCancelBusy && (
-                        <Hint label="Cancel current operation" side="bottom" align="end">
-                            <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                type="button"
-                                onClick={onCancelBusy}
-                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#242424] text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0"
-                                aria-label="Cancel ongoing work"
-                            >
-                                <X size={13} strokeWidth={2.4} />
-                            </Button>
-                        </Hint>
-                    )}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                        {segments?.length ? (
+                            <Hint label={showSentenceBar ? "Hide current sentence" : "Show current sentence"} side="bottom" align="end">
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    type="button"
+                                    onClick={() => setShowSentenceBar((v) => !v)}
+                                    className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[#242424] shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0 ${showSentenceBar ? "text-[#eb5f2f]" : "text-[#a8a8a2]"}`}
+                                    aria-label={showSentenceBar ? "Hide current sentence" : "Show current sentence"}
+                                    aria-pressed={showSentenceBar}
+                                >
+                                    <Highlighter size={13} strokeWidth={2.2} />
+                                </Button>
+                            </Hint>
+                        ) : null}
+                        {library && (
+                            <Hint label={library.bookmarked ? "Remove bookmark" : "Bookmark this sentence"} side="bottom" align="end">
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    type="button"
+                                    onClick={library.onAddBookmark}
+                                    disabled={!currentTrack}
+                                    className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[#242424] shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0 ${library.bookmarked ? "text-[#eb5f2f]" : "text-[#a8a8a2]"}`}
+                                    aria-label={library.bookmarked ? "Remove bookmark" : "Bookmark this sentence"}
+                                    aria-pressed={library.bookmarked}
+                                >
+                                    <Bookmark size={13} strokeWidth={2.2} fill={library.bookmarked ? "currentColor" : "none"} />
+                                </Button>
+                            </Hint>
+                        )}
+                        {library && (
+                            <Hint label={library.open ? "Close library" : "History & bookmarks"} side="bottom" align="end">
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    type="button"
+                                    onClick={() => library.onOpenChange(!library.open)}
+                                    className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[#242424] shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0 ${library.open ? "text-[#eb5f2f]" : "text-[#a8a8a2]"}`}
+                                    aria-label={library.open ? "Close library" : "Open history and bookmarks"}
+                                    aria-expanded={library.open}
+                                >
+                                    <Library size={13} strokeWidth={2.2} />
+                                </Button>
+                            </Hint>
+                        )}
+                        {pdf && (
+                            <Hint label="Import PDF" side="bottom" align="end">
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    type="button"
+                                    onClick={pdf.onImport}
+                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[#242424] text-[#a8a8a2] shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px hover:text-[#f0f0ee] active:translate-y-0"
+                                    aria-label="Import PDF"
+                                >
+                                    <FileText size={13} strokeWidth={2.2} />
+                                </Button>
+                            </Hint>
+                        )}
+                        {isBusy && onCancelBusy && (
+                            <Hint label="Cancel current operation" side="bottom" align="end">
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    type="button"
+                                    onClick={onCancelBusy}
+                                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#242424] text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0"
+                                    aria-label="Cancel ongoing work"
+                                >
+                                    <X size={13} strokeWidth={2.4} />
+                                </Button>
+                            </Hint>
+                        )}
+                    </div>
                 </div>
+
+                {showSentenceBar && highlightedSentence && (
+                    <button
+                        type="button"
+                        data-part="current-sentence"
+                        data-segment-index={activeSegmentIndex}
+                        onClick={() => setTextOpen(true)}
+                        className="mt-2.5 flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[#eb5f2f]/12 px-3 py-1.5 text-left text-[12px] leading-snug text-[#fff0e8] ring-1 ring-[#eb5f2f]/25 transition-colors hover:bg-[#eb5f2f]/18"
+                        aria-label="Current sentence — open highlighted passage"
+                    >
+                        <span className="h-4 w-0.5 shrink-0 rounded-full bg-[#eb5f2f]" />
+                        <span className="line-clamp-2 select-text">{highlightedSentence}</span>
+                    </button>
+                )}
 
                 {/* Raised dark player pill (reference: #242424 full-round pill, white play circle, EQ bars, time) */}
                 <div className="mt-3.5 flex h-15 items-center gap-3 rounded-full px-3.5" style={PILL_STYLE} data-part="player-pill">
@@ -787,29 +1306,60 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                             </SelectContent>
                         </Select>
 
-                        {/* Download as icon-only */}
-                        <Hint label={downloadState === "saved" ? "Saved to Downloads" : downloadState === "saving" ? "Saving audio…" : "Download WAV audio"} align="end">
-                            <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                type="button"
-                                className={`${RAISED_ICON_CLASS} ${downloadState === "saved" ? "text-emerald-600!" : ""}`}
-                                onClick={() => void handleDownload()}
-                                disabled={!currentTrack || downloadState === "saving"}
-                                aria-label="Download audio"
+                        {/* Download WAV or MP3 */}
+                        <div className="relative">
+                            <Hint
+                                label={
+                                    exportProgress !== null
+                                        ? `Exporting MP3 ${exportProgress}%`
+                                        : downloadState === "saved"
+                                          ? "Saved to Downloads"
+                                          : downloadState === "saving"
+                                            ? "Saving audio…"
+                                            : "Download audio"
+                                }
+                                align="end"
                             >
-                                {downloadState === "saving" ? (
-                                    <Loader2 size={14} className="animate-spin" />
-                                ) : downloadState === "saved" ? (
-                                    <Check size={14} strokeWidth={2.4} />
-                                ) : (
-                                    <Download size={14} strokeWidth={2} />
-                                )}
-                            </Button>
-                        </Hint>
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    type="button"
+                                    className={`${RAISED_ICON_CLASS} ${downloadState === "saved" ? "text-emerald-600!" : ""}`}
+                                    onClick={() => setDownloadMenuOpen((v) => !v)}
+                                    disabled={!currentTrack || downloadState === "saving" || exportProgress !== null}
+                                    aria-label="Download audio"
+                                    aria-expanded={downloadMenuOpen}
+                                >
+                                    {exportProgress !== null || downloadState === "saving" ? (
+                                        <Loader2 size={14} className="animate-spin" />
+                                    ) : downloadState === "saved" ? (
+                                        <Check size={14} strokeWidth={2.4} />
+                                    ) : (
+                                        <Download size={14} strokeWidth={2} />
+                                    )}
+                                </Button>
+                            </Hint>
+                            {downloadMenuOpen && (
+                                <div className="absolute right-0 bottom-11 z-30 flex min-w-32 flex-col gap-1 rounded-2xl bg-[#242424] p-1.5 shadow-[0_14px_28px_-8px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.12)] ring-1 ring-white/10">
+                                    <Button variant="ghost" size="xs" className="justify-start rounded-xl px-3 text-[#e8e8e4]" onClick={() => void handleDownload()}>
+                                        <Download size={12} /> Download WAV
+                                    </Button>
+                                    {onExportMp3 && currentTrack?.audioPath && (
+                                        <Button variant="ghost" size="xs" className="justify-start rounded-xl px-3 text-[#e8e8e4]" onClick={handleExportMp3}>
+                                            <Download size={12} /> Download MP3
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
                     </div>
                 </div>
 
+                {exportProgress !== null && (
+                    <p className="mt-2 text-[11px] leading-snug text-[#e5b454] tabular-nums" role="status">
+                        Encoding MP3… {exportProgress}%
+                    </p>
+                )}
                 {playbackError && (
                     <p className="mt-2 text-[11px] leading-snug text-[#ff7a6a]" role="status">
                         {playbackError}
@@ -830,22 +1380,53 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                                 isTextOpen ? "translate-y-0" : "translate-y-4"
                             }`}
                         >
-                            <Textarea
-                                value={text}
-                                rows={3}
-                                tabIndex={isTextOpen ? 0 : -1}
-                                onChange={(e) => onTextChange?.(e.target.value)}
-                                onKeyDown={(e) => {
-                                    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-                                        e.preventDefault();
-                                        if (text.trim().length > 0) onReadText?.(text);
-                                    }
-                                }}
-                                placeholder="Text to read appears here — edit if needed…"
-                                aria-label="Passage text to read"
-                                spellCheck
-                                className="block max-h-36 min-h-17 w-full resize-none rounded-xl bg-[#1a1a1a] px-3 py-2 text-[12.5px] leading-normal text-[#f0f0ee] shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)] ring-1 ring-white/8 outline-none select-text placeholder:text-[#7f7f79] focus:ring-[#eb5f2f]/50"
-                            />
+                            {readViewMode && readParts.length > 0 ? (
+                                <div
+                                    ref={readContainerRef}
+                                    data-part="highlighted-read-view"
+                                    className="relative max-h-44 min-h-17 overflow-y-auto rounded-xl bg-[#1a1a1a] px-3 py-2 text-[12.5px] leading-normal text-[#d8d8d2] shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)] ring-1 ring-white/8 select-text"
+                                >
+                                    {readParts.map((part, i) =>
+                                        part.kind === "gap" ? (
+                                            <span key={`gap-${i}`} className="whitespace-pre-wrap">
+                                                {part.text}
+                                            </span>
+                                        ) : (
+                                            <span
+                                                key={`seg-${part.index}`}
+                                                data-segment-index={part.index}
+                                                onClick={() => {
+                                                    seekTo(part.startSec + 0.01);
+                                                    safePlay();
+                                                }}
+                                                className={`cursor-pointer rounded-sm box-decoration-clone transition-colors ${
+                                                    activeSegmentIndex === part.index ? "bg-[#eb5f2f]/28 px-0.5 text-[#fff3ee]" : "hover:bg-white/6"
+                                                }`}
+                                                title="Click to play from this sentence"
+                                            >
+                                                {part.text}
+                                            </span>
+                                        ),
+                                    )}
+                                </div>
+                            ) : (
+                                <Textarea
+                                    value={text}
+                                    rows={3}
+                                    tabIndex={isTextOpen ? 0 : -1}
+                                    onChange={(e) => onTextChange?.(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                                            e.preventDefault();
+                                            if (text.trim().length > 0) onReadText?.(text);
+                                        }
+                                    }}
+                                    placeholder="Text to read appears here — edit if needed…"
+                                    aria-label="Passage text to read"
+                                    spellCheck
+                                    className="block max-h-36 min-h-17 w-full resize-none rounded-xl bg-[#1a1a1a] px-3 py-2 text-[12.5px] leading-normal text-[#f0f0ee] shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)] ring-1 ring-white/8 outline-none select-text placeholder:text-[#7f7f79] focus:ring-[#eb5f2f]/50"
+                                />
+                            )}
 
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
                                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -876,6 +1457,21 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                                 </div>
 
                                 <div className="ml-auto flex shrink-0 items-center gap-2">
+                                    {readParts.length > 0 && (
+                                        <Hint label={readViewMode ? "Edit passage text" : "Follow along with highlighting"}>
+                                            <Button
+                                                variant="outline"
+                                                size="icon-sm"
+                                                type="button"
+                                                className="size-9 rounded-full"
+                                                onClick={() => setReadViewMode((v) => !v)}
+                                                aria-label={readViewMode ? "Edit passage text" : "Show highlighted passage"}
+                                                aria-pressed={readViewMode}
+                                            >
+                                                {readViewMode ? <Pencil className="size-4" /> : <Highlighter className="size-4" />}
+                                            </Button>
+                                        </Hint>
+                                    )}
                                     {onReadSelection && (
                                         <Hint label="Read highlighted text">
                                             <Button
@@ -948,10 +1544,10 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                             onClick={() => setTextOpen(!isTextOpen)}
                             aria-expanded={isTextOpen}
                             aria-label={isTextOpen ? "Hide text input" : "Show text input"}
-                            className="flex h-5 w-14 cursor-pointer items-center justify-center rounded-full bg-white text-[#8f8f88] shadow-[0_3px_7px_-1px_rgba(0,0,0,0.14),0_1px_2px_rgba(0,0,0,0.08),inset_0_1px_0_#ffffff] ring-1 ring-black/5 transition-all hover:translate-y-[-0.5px] hover:text-[#2b2b2b] active:translate-y-0"
+                            className="flex h-5 w-14 cursor-pointer items-center justify-center rounded-full bg-white text-[#8f8f88] shadow-[0_3px_7px_-1px_rgba(0,0,0,0.14),0_1px_2px_rgba(0,0,0,0.08),inset_0_1px_0_#ffffff] ring-1 ring-black/5 transition-all hover:translate-y-[-0.5px] hover:bg-[#f0f0ec] hover:text-[#2b2b2b] active:translate-y-0"
                             data-part="text-chevron"
                         >
-                            {isTextOpen ? <ChevronDown size={14} strokeWidth={2.2} /> : <ChevronUp size={14} strokeWidth={2.2} />}
+                            {isTextOpen ? <ChevronUp size={14} strokeWidth={2.2} /> : <ChevronDown size={14} strokeWidth={2.2} />}
                         </Button>
                     </Hint>
                 </div>

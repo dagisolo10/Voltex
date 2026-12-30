@@ -1,5 +1,11 @@
 mod capture;
 mod hotkey;
+mod language;
+mod library;
+mod mp3;
+mod pdf_reader;
+mod pronunciations;
+mod sentences;
 mod settings;
 #[path = "speech-cache.rs"]
 mod speech_cache;
@@ -10,14 +16,21 @@ mod windows_hotkey;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use capture::{CommandError, DependenciesReport};
 use hotkey::HotkeyStatus;
+use language::LanguageGuess;
+use library::{
+    Bookmark, BookmarkDetail, HistoryEntryDetail, HistorySummary, LibraryStore, ResumeSession,
+};
+use pdf_reader::{PdfInfo, PdfPageText};
+use pronunciations::PronunciationRule;
 use serde::{Deserialize, Serialize};
 use settings::{AppSettings, VoiceInfo};
+use speech_cache::{SegmentTiming, prune_passages};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tts::TtsConfig;
@@ -52,6 +65,34 @@ pub struct MiniPayload {
 pub struct FullPayload {
     pub text: String,
     pub auto_read: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassageSynthesisInfo {
+    pub audio_path: String,
+    pub passage_key: String,
+    pub voice_key: String,
+    pub duration_sec: f64,
+    pub sample_rate: u32,
+    pub segments: Vec<SegmentTiming>,
+    pub history_id: Option<String>,
+}
+
+fn tts_config_from_settings(state: &AppState) -> Result<TtsConfig, CommandError> {
+    state
+        .settings
+        .lock()
+        .map(|s| TtsConfig {
+            piper_bin: PathBuf::from(&s.piper_bin),
+            model_path: PathBuf::from(&s.model_path),
+            kokoro: (s.speech_engine == "kokoro").then(|| tts::KokoroConfig {
+                python: PathBuf::from(&s.kokoro_python),
+                model_dir: PathBuf::from(&s.kokoro_dir),
+                speaker: s.kokoro_speaker,
+            }),
+        })
+        .map_err(|_| CommandError::new("internal", "Settings lock is poisoned."))
 }
 
 fn run_hypr_lua(script: &str) {
@@ -581,26 +622,15 @@ async fn synthesize_speech(
         ));
     }
 
-    let config = state
-        .settings
-        .lock()
-        .map(|s| TtsConfig {
-            piper_bin: PathBuf::from(&s.piper_bin),
-            model_path: PathBuf::from(&s.model_path),
-            kokoro: (s.speech_engine == "kokoro").then(|| tts::KokoroConfig {
-                python: PathBuf::from(&s.kokoro_python),
-                model_dir: PathBuf::from(&s.kokoro_dir),
-                speaker: s.kokoro_speaker,
-            }),
-        })
-        .map_err(|_| CommandError::new("internal", "Settings lock is poisoned."))?;
+    let config = tts_config_from_settings(&state)?;
+    let rules = pronunciations::load_pronunciations(&state.app_data_dir);
     let audio_dir = state.app_data_dir.join("audio");
     let cache_dir = state.app_data_dir.join("speech-cache");
     let is_screen = matches!(origin.as_deref(), Some("screen" | "selection"));
 
     abort_job(&state, "tts");
     let handle = tokio::spawn(async move {
-        speech_cache::synthesize_cached(&text, &audio_dir, cache_dir, &config)
+        speech_cache::synthesize_cached(&text, &audio_dir, cache_dir, &config, &rules)
             .await
             .map_err(|e| CommandError::new("tts_failed", e.to_string()))
     });
@@ -641,6 +671,535 @@ async fn synthesize_speech(
             ))
         }
     }
+}
+
+#[tauri::command]
+async fn synthesize_passage(
+    text: String,
+    origin: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PassageSynthesisInfo, CommandError> {
+    if text.trim().is_empty() {
+        return Err(CommandError::new(
+            "empty_input",
+            "Please enter or capture some text to read first.",
+        ));
+    }
+
+    let config = tts_config_from_settings(&state)?;
+    let rules = pronunciations::load_pronunciations(&state.app_data_dir);
+    let passage_key = speech_cache::passage_key_with_rules(&text, &config, &rules);
+    let voice_key = speech_cache::voice_key_for(&config);
+    let audio_dir = state.app_data_dir.join("audio");
+    let cache_dir = state.app_data_dir.join("speech-cache");
+    let passages_dir = state.app_data_dir.join("passages");
+    let audio_path = passages_dir.join(format!("{passage_key}.wav"));
+    let is_screen = matches!(origin.as_deref(), Some("screen" | "selection"));
+    let title = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("Untitled")
+        .trim()
+        .chars()
+        .take(80)
+        .collect::<String>();
+
+    abort_job(&state, "tts");
+    let synth_text = text.clone();
+    let handle = tokio::spawn(async move {
+        speech_cache::synthesize_passage_with_rules(
+            &synth_text,
+            &audio_dir,
+            cache_dir,
+            &config,
+            &rules,
+        )
+        .await
+        .map_err(|e| CommandError::new("tts_failed", e.to_string()))
+    });
+
+    if let Ok(mut jobs) = state.jobs.lock() {
+        jobs.insert("tts".to_string(), handle.abort_handle());
+    }
+
+    let result = match handle.await {
+        Ok(Ok(result)) => {
+            remove_job(&state, "tts");
+            result
+        }
+        Ok(Err(err)) => {
+            remove_job(&state, "tts");
+            if is_screen {
+                capture::notify("Speech generation failed", &err.message).await;
+            }
+            return Err(err);
+        }
+        Err(join_err) if join_err.is_cancelled() => {
+            remove_job(&state, "tts");
+            return Err(CommandError::cancelled("Speech generation"));
+        }
+        Err(join_err) => {
+            remove_job(&state, "tts");
+            return Err(CommandError::new(
+                "tts_failed",
+                format!("Speech synthesis task failed unexpectedly: {join_err}"),
+            ));
+        }
+    };
+
+    if tokio::fs::create_dir_all(&passages_dir).await.is_ok() && !audio_path.exists() {
+        let temp = passages_dir.join(format!("{passage_key}.{}.tmp", std::process::id()));
+        if tokio::fs::write(&temp, &result.wav).await.is_ok() {
+            let _ = tokio::fs::rename(&temp, &audio_path).await;
+        }
+        let _ = tokio::fs::remove_file(&temp).await;
+        prune_passages(&passages_dir);
+    }
+
+    let source = origin.clone().unwrap_or_else(|| "typed".to_string());
+    let history_id = {
+        let mut store = LibraryStore::load(&state.app_data_dir);
+        store
+            .record(
+                &text,
+                title,
+                source,
+                voice_key.clone(),
+                Some(audio_path.to_string_lossy().to_string()),
+                result.segments.clone(),
+                result.duration_sec,
+                None,
+                None,
+            )
+            .ok()
+            .map(|h| h.id)
+    };
+
+    if is_screen {
+        let what = if origin.as_deref() == Some("selection") {
+            "Generated speech for the selected text."
+        } else {
+            "Generated speech for the captured text."
+        };
+        capture::notify("Now reading", what).await;
+    }
+
+    Ok(PassageSynthesisInfo {
+        audio_path: audio_path.to_string_lossy().to_string(),
+        passage_key,
+        voice_key,
+        duration_sec: result.duration_sec,
+        sample_rate: result.sample_rate,
+        segments: result.segments,
+        history_id,
+    })
+}
+
+#[tauri::command]
+async fn read_passage_wav(
+    audio_path: String,
+    state: State<'_, AppState>,
+) -> Result<Response, CommandError> {
+    let passages_root = state.app_data_dir.join("passages");
+    let previews_root = state.app_data_dir.join("previews");
+    let requested = PathBuf::from(&audio_path);
+    let Ok(canonical) = std::fs::canonicalize(&requested) else {
+        return Err(CommandError::new(
+            "not_found",
+            "Passage audio is unavailable.",
+        ));
+    };
+    let inside_allowed = [&passages_root, &previews_root]
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|root| canonical.starts_with(&root));
+    if !inside_allowed || canonical.extension().and_then(|e| e.to_str()) != Some("wav") {
+        return Err(CommandError::new(
+            "invalid_path",
+            "Invalid passage audio path.",
+        ));
+    }
+    let bytes = tokio::fs::read(&canonical)
+        .await
+        .map_err(|_| CommandError::new("not_found", "Passage audio is unavailable."))?;
+    Ok(Response::new(bytes))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewInfo {
+    pub audio_path: String,
+    pub passage_key: String,
+    pub voice_key: String,
+    pub duration_sec: f64,
+}
+
+fn tts_config_for_voice(
+    settings: &AppSettings,
+    voice_key: &str,
+    app_data: &Path,
+) -> Result<TtsConfig, CommandError> {
+    let mut copy = settings.clone();
+    if let Some(speaker) = voice_key.strip_prefix("kokoro:") {
+        let id: u32 = speaker
+            .parse()
+            .map_err(|_| CommandError::new("invalid_argument", "Invalid Kokoro voice."))?;
+        copy.speech_engine = "kokoro".to_string();
+        copy.kokoro_speaker = id;
+    } else if let Some(model) = voice_key.strip_prefix("piper:") {
+        let model_path = PathBuf::from(model);
+        if model_path.extension().and_then(|e| e.to_str()) != Some("onnx") || !model_path.is_file()
+        {
+            return Err(CommandError::new(
+                "invalid_argument",
+                "Invalid Piper voice model.",
+            ));
+        }
+        let known = settings::list_voices(settings, app_data)
+            .iter()
+            .any(|v| PathBuf::from(&v.path) == model_path);
+        if !known {
+            return Err(CommandError::new(
+                "invalid_argument",
+                "Voice is not installed.",
+            ));
+        }
+        copy.speech_engine = "piper".to_string();
+        copy.model_path = model.to_string();
+    } else {
+        return Err(CommandError::new("invalid_argument", "Invalid voice key."));
+    }
+    Ok(TtsConfig {
+        piper_bin: PathBuf::from(&copy.piper_bin),
+        model_path: PathBuf::from(&copy.model_path),
+        kokoro: (copy.speech_engine == "kokoro").then(|| tts::KokoroConfig {
+            python: PathBuf::from(&copy.kokoro_python),
+            model_dir: PathBuf::from(&copy.kokoro_dir),
+            speaker: copy.kokoro_speaker,
+        }),
+    })
+}
+
+#[tauri::command]
+async fn synthesize_preview(
+    voice_key: String,
+    sample_text: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PreviewInfo, CommandError> {
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| CommandError::new("internal", "Settings lock is poisoned."))?;
+    let config = tts_config_for_voice(&settings, &voice_key, &state.app_data_dir)?;
+    let text = sample_text
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            "Hi, I'm here to read for you. Let's start with a page of your favorite book."
+                .to_string()
+        });
+    let rules = pronunciations::load_pronunciations(&state.app_data_dir);
+    let key = speech_cache::passage_key_with_rules(&text, &config, &rules);
+    let previews_dir = state.app_data_dir.join("previews");
+    let cache_dir = state.app_data_dir.join("speech-cache");
+    let audio_path = previews_dir.join(format!("{key}.wav"));
+    if audio_path.exists() {
+        return Ok(PreviewInfo {
+            audio_path: audio_path.to_string_lossy().to_string(),
+            passage_key: key,
+            voice_key,
+            duration_sec: 0.0,
+        });
+    }
+
+    abort_job(&state, "preview");
+    let synth_text = text.clone();
+    let synth_dir = previews_dir.clone();
+    let handle = tokio::spawn(async move {
+        speech_cache::synthesize_passage_with_rules(
+            &synth_text,
+            &synth_dir,
+            cache_dir,
+            &config,
+            &rules,
+        )
+        .await
+        .map_err(|e| CommandError::new("tts_failed", e.to_string()))
+    });
+    if let Ok(mut jobs) = state.jobs.lock() {
+        jobs.insert("preview".to_string(), handle.abort_handle());
+    }
+    let result = match handle.await {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => return Err(err),
+        Err(join_err) if join_err.is_cancelled() => {
+            return Err(CommandError::cancelled("Voice preview"));
+        }
+        Err(join_err) => {
+            return Err(CommandError::new(
+                "tts_failed",
+                format!("Preview failed: {join_err}"),
+            ));
+        }
+    };
+    remove_job(&state, "preview");
+    if tokio::fs::create_dir_all(&previews_dir).await.is_ok() {
+        let temp = previews_dir.join(format!(".{key}.{}.tmp", std::process::id()));
+        if tokio::fs::write(&temp, &result.wav).await.is_ok() {
+            let _ = tokio::fs::rename(&temp, &audio_path).await;
+        }
+        let _ = tokio::fs::remove_file(temp).await;
+        let mut files: Vec<_> = std::fs::read_dir(&previews_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                let meta = e.metadata().ok()?;
+                (path.extension().and_then(|x| x.to_str()) == Some("wav"))
+                    .then_some((meta.modified().ok()?, path))
+            })
+            .collect();
+        files.sort_by_key(|(ts, _)| *ts);
+        let excess = files.len().saturating_sub(10);
+        for (_, path) in files.into_iter().take(excess) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(PreviewInfo {
+        audio_path: audio_path.to_string_lossy().to_string(),
+        passage_key: key,
+        voice_key,
+        duration_sec: result.duration_sec,
+    })
+}
+
+fn library_store(state: &State<'_, AppState>) -> LibraryStore {
+    LibraryStore::load(&state.app_data_dir)
+}
+
+fn command_err<E: std::fmt::Display>(e: E) -> CommandError {
+    CommandError::new("library_error", e.to_string())
+}
+
+#[tauri::command]
+fn get_history(
+    limit: Option<usize>,
+    query: Option<String>,
+    state: State<'_, AppState>,
+) -> Vec<HistorySummary> {
+    library_store(&state).list(limit.unwrap_or(60), query.as_deref())
+}
+
+#[tauri::command]
+fn get_history_entry(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<HistoryEntryDetail, CommandError> {
+    library_store(&state)
+        .get_entry(&id)
+        .ok_or_else(|| CommandError::new("not_found", "History entry not found."))
+}
+
+#[tauri::command]
+fn update_playback_position(
+    entry_id: String,
+    position_sec: f64,
+    sentence_index: u32,
+    is_playing: bool,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let mut store = library_store(&state);
+    store
+        .update_position(&entry_id, position_sec, sentence_index, is_playing)
+        .map_err(command_err)
+}
+
+#[tauri::command]
+fn set_last_session(
+    entry_id: String,
+    sentence_index: u32,
+    position_sec: f64,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    library_store(&state)
+        .set_last_session(entry_id, sentence_index, position_sec)
+        .map_err(command_err)
+}
+
+#[tauri::command]
+fn get_resume_session(state: State<'_, AppState>) -> Option<ResumeSession> {
+    library_store(&state).resume_session()
+}
+
+#[tauri::command]
+fn delete_history_entry(id: String, state: State<'_, AppState>) -> Result<(), CommandError> {
+    library_store(&state).delete_entry(&id).map_err(command_err)
+}
+
+#[tauri::command]
+fn clear_history(
+    include_favorites: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    library_store(&state)
+        .clear_history(include_favorites.unwrap_or(false))
+        .map_err(command_err)
+}
+
+#[tauri::command]
+fn toggle_history_favorite(id: String, state: State<'_, AppState>) -> Result<bool, CommandError> {
+    library_store(&state)
+        .toggle_favorite(&id)
+        .map_err(command_err)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn add_bookmark(
+    label: String,
+    text: String,
+    sentence_index: u32,
+    position_sec: f64,
+    char_offset: u32,
+    voice_key: String,
+    source: String,
+    audio_path: Option<String>,
+    pdf_path: Option<String>,
+    pdf_page: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Bookmark, CommandError> {
+    let config = tts_config_from_settings(&state)?;
+    let rules = pronunciations::load_pronunciations(&state.app_data_dir);
+    let key = speech_cache::passage_key_with_rules(&text, &config, &rules);
+    let audio_path = audio_path.or_else(|| {
+        let candidate = state
+            .app_data_dir
+            .join("passages")
+            .join(format!("{key}.wav"));
+        candidate
+            .exists()
+            .then(|| candidate.to_string_lossy().to_string())
+    });
+    let segments = sentences::split_sentences(&text)
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| SegmentTiming {
+            index: i,
+            char_start: s.char_start,
+            char_end: s.char_end,
+            start_sec: 0.0,
+            end_sec: 0.0,
+        })
+        .collect();
+    library_store(&state)
+        .add_bookmark(
+            label,
+            text,
+            sentence_index,
+            position_sec,
+            char_offset,
+            voice_key,
+            source,
+            audio_path,
+            segments,
+            pdf_path,
+            pdf_page,
+        )
+        .map_err(command_err)
+}
+
+#[tauri::command]
+fn get_bookmarks(state: State<'_, AppState>) -> Vec<Bookmark> {
+    library_store(&state).list_bookmarks()
+}
+
+#[tauri::command]
+fn get_bookmark(id: String, state: State<'_, AppState>) -> Result<BookmarkDetail, CommandError> {
+    library_store(&state)
+        .get_bookmark(&id)
+        .ok_or_else(|| CommandError::new("not_found", "Bookmark not found."))
+}
+
+#[tauri::command]
+fn delete_bookmark(id: String, state: State<'_, AppState>) -> Result<(), CommandError> {
+    library_store(&state)
+        .delete_bookmark(&id)
+        .map_err(command_err)
+}
+
+#[tauri::command]
+fn get_pronunciations(state: State<'_, AppState>) -> Vec<PronunciationRule> {
+    pronunciations::load_pronunciations(&state.app_data_dir)
+}
+
+#[tauri::command]
+fn save_pronunciations(
+    rules: Vec<PronunciationRule>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    pronunciations::save_pronunciations(&state.app_data_dir, &rules).map_err(command_err)
+}
+
+#[tauri::command]
+fn preview_pronunciation(
+    text: String,
+    rules: Vec<PronunciationRule>,
+    state: State<'_, AppState>,
+) -> String {
+    let config = tts_config_from_settings(&state).ok();
+    let voice_key = config
+        .as_ref()
+        .map(speech_cache::voice_key_for)
+        .unwrap_or_default();
+    pronunciations::apply_pronunciation(&text, &rules, &voice_key)
+}
+
+#[tauri::command]
+async fn pick_pdf_path() -> Result<Option<String>, CommandError> {
+    tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+            .map(|path| path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| CommandError::new("pdf_failed", e.to_string()))
+}
+
+#[tauri::command]
+async fn import_pdf(path: String, state: State<'_, AppState>) -> Result<PdfInfo, CommandError> {
+    let app_data = state.app_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        pdf_reader::import_pdf(&path, &app_data).map_err(command_err)
+    })
+    .await
+    .map_err(|e| CommandError::new("pdf_failed", e.to_string()))?
+}
+
+#[tauri::command]
+async fn read_pdf_page(
+    path_or_key: String,
+    page: u32,
+    state: State<'_, AppState>,
+) -> Result<PdfPageText, CommandError> {
+    let app_data = state.app_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        pdf_reader::read_pdf_page(&path_or_key, page, &app_data).map_err(command_err)
+    })
+    .await
+    .map_err(|e| CommandError::new("pdf_failed", e.to_string()))?
+}
+
+#[tauri::command]
+fn suggest_language(text: String, state: State<'_, AppState>) -> LanguageGuess {
+    let Ok(config) = state.settings.lock() else {
+        return language::suggest_language(&text, &[]);
+    };
+    let voices = settings::list_voices(&config, &state.app_data_dir);
+    language::suggest_language(&text, &voices)
 }
 
 /// Global trigger flow (hotkey, `--trigger-capture`, socket `"capture"`):
@@ -841,7 +1400,7 @@ async fn send_notification(title: String, body: String) -> Result<(), CommandErr
 #[tauri::command]
 fn cancel_job(kind: String, state: State<'_, AppState>) -> Result<(), CommandError> {
     match kind.as_str() {
-        "tts" | "capture" => {
+        "tts" | "capture" | "preview" | "export" | "pdf" | "pdf-prefetch" => {
             abort_job(&state, &kind);
             Ok(())
         }
@@ -1075,17 +1634,7 @@ fn audio_file_slug(title: Option<&str>) -> String {
     }
 }
 
-/// Save a generated WAV file to the user's Downloads folder (offline, local disk only)
-/// and send a desktop notification confirming where it was saved.
-#[tauri::command]
-async fn save_audio_wav(bytes: Vec<u8>, title: Option<String>) -> Result<String, CommandError> {
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(CommandError::new(
-            "invalid_audio",
-            "Generated audio is not a valid WAV file.",
-        ));
-    }
-
+async fn download_destination(title: Option<&str>, ext: &str) -> Result<PathBuf, CommandError> {
     let default_downloads = settings::home_directory().join("Downloads");
     let download_dir = std::env::var("XDG_DOWNLOAD_DIR")
         .ok()
@@ -1095,7 +1644,6 @@ async fn save_audio_wav(bytes: Vec<u8>, title: Option<String>) -> Result<String,
             if default_downloads.exists() {
                 default_downloads.clone()
             } else {
-                // Ask xdg-user-dir if available (handles localized Downloads folders).
                 let candidate = crate::capture::find_program("xdg-user-dir")
                     .and_then(|bin| {
                         std::process::Command::new(bin)
@@ -1124,14 +1672,27 @@ async fn save_audio_wav(bytes: Vec<u8>, title: Option<String>) -> Result<String,
             )
         })?;
 
-    let slug = audio_file_slug(title.as_deref());
-    let mut candidate = download_dir.join(format!("{slug}.wav"));
+    let slug = audio_file_slug(title);
+    let mut candidate = download_dir.join(format!("{slug}.{ext}"));
     let mut counter = 2u32;
     while candidate.exists() && counter < 1000 {
-        candidate = download_dir.join(format!("{slug}-{counter}.wav"));
+        candidate = download_dir.join(format!("{slug}-{counter}.{ext}"));
         counter += 1;
     }
+    Ok(candidate)
+}
 
+/// Save a generated WAV file to the user's Downloads folder (offline, local disk only)
+/// and send a desktop notification confirming where it was saved.
+#[tauri::command]
+async fn save_audio_wav(bytes: Vec<u8>, title: Option<String>) -> Result<String, CommandError> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(CommandError::new(
+            "invalid_audio",
+            "Generated audio is not a valid WAV file.",
+        ));
+    }
+    let candidate = download_destination(title.as_deref(), "wav").await?;
     tokio::fs::write(&candidate, &bytes).await.map_err(|e| {
         CommandError::new(
             "save_failed",
@@ -1139,6 +1700,79 @@ async fn save_audio_wav(bytes: Vec<u8>, title: Option<String>) -> Result<String,
         )
     })?;
 
+    capture::notify("Audio saved", &format!("Saved {}", candidate.display())).await;
+    Ok(candidate.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn save_audio_mp3(
+    audio_path: String,
+    title: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, CommandError> {
+    let passages_root = state.app_data_dir.join("passages");
+    let Ok(root_canonical) = std::fs::canonicalize(&passages_root) else {
+        return Err(CommandError::new(
+            "not_found",
+            "Passage audio is unavailable.",
+        ));
+    };
+    let Ok(canonical) = std::fs::canonicalize(&audio_path) else {
+        return Err(CommandError::new(
+            "not_found",
+            "Passage audio is unavailable.",
+        ));
+    };
+    if !canonical.starts_with(&root_canonical) {
+        return Err(CommandError::new(
+            "invalid_path",
+            "Invalid passage audio path.",
+        ));
+    }
+    let bytes = tokio::fs::read(&canonical)
+        .await
+        .map_err(|_| CommandError::new("not_found", "Passage audio is unavailable."))?;
+    abort_job(&state, "export");
+    let progress_app = app.clone();
+    let handle = tokio::task::spawn_blocking(move || {
+        mp3::encode_mp3_with_progress(&bytes, |percent| {
+            let _ = progress_app.emit_to(
+                "main",
+                "export-progress",
+                serde_json::json!({ "percent": percent }),
+            );
+        })
+    });
+    if let Ok(mut jobs) = state.jobs.lock() {
+        jobs.insert("export".to_string(), handle.abort_handle());
+    }
+    let encoded = match handle.await {
+        Ok(Ok(encoded)) => encoded,
+        Ok(Err(err)) => {
+            remove_job(&state, "export");
+            return Err(CommandError::new("invalid_audio", err));
+        }
+        Err(join_err) if join_err.is_cancelled() => {
+            remove_job(&state, "export");
+            return Err(CommandError::cancelled("MP3 export"));
+        }
+        Err(join_err) => {
+            remove_job(&state, "export");
+            return Err(CommandError::new(
+                "save_failed",
+                format!("MP3 export failed: {join_err}"),
+            ));
+        }
+    };
+    remove_job(&state, "export");
+    let candidate = download_destination(title.as_deref(), "mp3").await?;
+    tokio::fs::write(&candidate, &encoded).await.map_err(|e| {
+        CommandError::new(
+            "save_failed",
+            format!("Could not save audio to {}: {e}", candidate.display()),
+        )
+    })?;
     capture::notify("Audio saved", &format!("Saved {}", candidate.display())).await;
     Ok(candidate.to_string_lossy().to_string())
 }
@@ -1425,6 +2059,28 @@ pub fn run() {
             take_mini_payload,
             take_full_payload,
             synthesize_speech,
+            synthesize_passage,
+            read_passage_wav,
+            synthesize_preview,
+            get_history,
+            get_history_entry,
+            update_playback_position,
+            set_last_session,
+            get_resume_session,
+            delete_history_entry,
+            clear_history,
+            toggle_history_favorite,
+            add_bookmark,
+            get_bookmarks,
+            get_bookmark,
+            delete_bookmark,
+            get_pronunciations,
+            save_pronunciations,
+            preview_pronunciation,
+            pick_pdf_path,
+            import_pdf,
+            read_pdf_page,
+            suggest_language,
             capture_screen_text,
             start_capture_flow,
             cancel_job,
@@ -1435,6 +2091,7 @@ pub fn run() {
             resize_mini_popup,
             resize_main_card,
             save_audio_wav,
+            save_audio_mp3,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

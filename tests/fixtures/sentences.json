@@ -1,0 +1,26 @@
+[
+    {
+        "text": "Hello world. How are you? Yes! Dr. Smith paid $3.14 at example.com… \"Done,\" she said.",
+        "sentences": ["Hello world.", "How are you?", "Yes!", "Dr. Smith paid $3.14 at example.com…", "\"Done,\" she said."]
+    },
+    {
+        "text": "J. R. R. Tolkien wrote books. e.g. this one; i.e. that one. No. 5 is here.",
+        "sentences": ["J. R. R. Tolkien wrote books.", "e.g. this one; i.e. that one.", "No. 5 is here."]
+    },
+    {
+        "text": "\n  First line.\n\n  Second paragraph!\n  ",
+        "sentences": ["First line.", "Second paragraph!"]
+    },
+    {
+        "text": "你好。世界！How are you？ Fine.",
+        "sentences": ["你好。", "世界！", "How are you？", "Fine."]
+    },
+    {
+        "text": "😀 Hello! Café time. 🎉 Done.",
+        "sentences": ["😀 Hello!", "Café time.", "🎉 Done."]
+    },
+    {
+        "text": "Version v2.0 shipped on 3.14. Mr. Jones said (\"Great.\") Then left.",
+        "sentences": ["Version v2.0 shipped on 3.14.", "Mr. Jones said (\"Great.\")", "Then left."]
+    }
+]
