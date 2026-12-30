@@ -2,6 +2,16 @@
 
 An offline desktop reader for Linux and Windows. Paste text, read a selection, or capture text from a screen region with OCR. Choose local Piper or Kokoro voices and listen with a compact player.
 
+## Download
+
+Get the latest installers and extension ZIP from [Voltex Releases](https://github.com/dagisolo10/Voltex/releases/latest).
+
+- **Arch Linux** — download the `.pkg.tar.zst` package.
+- **Windows** — download the `-setup.exe` or `.msi` installer when the Windows build finishes.
+- **Chrome / Chromium** — download and unzip `voltex-extension-<version>.zip`, then follow [Install the extension](#install-the-extension).
+
+Voice models are installed separately. Follow the platform instructions below.
+
 ## Getting started
 
 You need the app **and** a speech engine with voice data. Voice models are downloaded separately and are never included in the packages. Once set up, speech synthesis runs locally.
@@ -24,7 +34,7 @@ sudo pacman -S --needed slurp grim tesseract tesseract-data-eng wl-clipboard lib
 Install the package you built or received. Replace the example filename with the actual file.
 
 ```sh
-sudo pacman -U ./voltex-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./voltex-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 Use your actual package filename, including its version and release. Pacman resolves the dependencies declared by the package. Launch **Voltex** from the app menu or run `voltex`.
@@ -91,9 +101,13 @@ The app uses Microsoft Edge WebView2. See the [WebView2 runtime page](https://de
 
 The app can remain in the background after its main window closes. Close the mini player to dismiss it.
 
+## Reading features
+
+The desktop reader highlights the active sentence and supports reading history, bookmarks, PDF pages, pronunciation rules, language-based voice suggestions, and WAV or MP3 export. Open Settings to manage pronunciation rules and voice previews.
+
 ## Browser extension (Chrome / Chromium)
 
-The Chrome MV3 extension (`extension/`) adds in-browser selection reading: a right-click **Read selection with Voltex** menu item, a `Ctrl+Shift+Y` shortcut, a toolbar popup button, and a floating in-page mini player (play/pause, restart, stop, playback speed).
+The Chrome MV3 extension (`extension/`) adds in-browser selection reading: a right-click **Read selection with Voltex** menu item, a `Ctrl+Shift+Y` selection shortcut, an article shortcut, a toolbar popup, and a floating in-page player with sentence navigation, voice favorites, and playback speed.
 
 The extension is standalone: it speaks with the browser's built-in voices (`speechSynthesis`), not the desktop app's Piper/Kokoro engines, and does not require Voltex to be running.
 

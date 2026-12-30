@@ -1,6 +1,6 @@
 [package]
 name = "voltex"
-version = "0.2.0"
+version = "0.3.0"
 description = "Offline text-to-speech reader with Piper TTS and Wayland screen OCR"
 authors = ["ayakashi"]
 license = "MIT"
