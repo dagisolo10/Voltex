@@ -117,6 +117,26 @@ fn apply_mini_hypr_position_for(app: &AppHandle, width: f64, height: f64) {
     apply_mini_hypr_geometry(width, height, x, y);
 }
 
+/// Render only the floating card in Hyprland: keep the window transparent outside
+/// the card (no blur/shadow box, full opacity override) and suppress Omarchy's
+/// hyprbars titlebar (close/tile/maximize/minimize). Named rule stays idempotent.
+const HYPR_CARD_RULES_LUA: &str = r#"
+pcall(function()
+  hl.window_rule({
+    name = "voltex-frameless-card",
+    match = { class = "^voltex$" },
+    float = true,
+    no_blur = true,
+    no_shadow = true,
+    rounding = 0,
+    border_size = 0,
+    opacity = "1.0 override 1.0 override",
+    ["hyprbars:no_bar"] = true,
+    tag = "-omarchy-titlebar",
+  })
+end)
+"#;
+
 fn apply_mini_hypr_geometry(width: f64, height: f64, x: f64, y: f64) {
     let w = width.round() as i64;
     let h = height.round() as i64;
@@ -124,16 +144,21 @@ fn apply_mini_hypr_geometry(width: f64, height: f64, x: f64, y: f64) {
     let yi = y.round() as i64;
     let script = format!(
         r#"
+{card_rules}
 local wins = hl.get_windows and hl.get_windows() or {{}}
 for _, w in ipairs(wins) do
-  if tostring(w.class) == "voltex" and tostring(w.title) == "{title}" then
+  if tostring(w.class) == "voltex" then
+    pcall(function() hl.dispatch(hl.dsp.window.tag({{ tag = "-omarchy-titlebar", window = w }})) end)
     pcall(function() hl.dispatch(hl.dsp.window.float({{ action = "on", window = w }})) end)
-    pcall(function() hl.dispatch(hl.dsp.window.resize({{ window = w, x = {w}, y = {h} }})) end)
-    pcall(function() hl.dispatch(hl.dsp.window.move({{ window = w, x = {x}, y = {y} }})) end)
+    if tostring(w.title) == "{title}" then
+      pcall(function() hl.dispatch(hl.dsp.window.resize({{ window = w, x = {w}, y = {h} }})) end)
+      pcall(function() hl.dispatch(hl.dsp.window.move({{ window = w, x = {x}, y = {y} }})) end)
+    end
   end
 end
 return "ok"
 "#,
+        card_rules = HYPR_CARD_RULES_LUA,
         title = MINI_TITLE,
         w = w,
         h = h,
@@ -143,18 +168,48 @@ return "ok"
     run_hypr_lua(&script);
 }
 
-fn apply_main_hypr_size(height: f64) {
+fn apply_main_hypr_size(height: f64, reveal: bool) {
     let script = format!(
         r#"
+{card_rules}
+local reveal = {reveal}
+local active = hl.get_active_workspace and hl.get_active_workspace() or nil
+local target_ws = nil
+if active and tonumber(active.id) and tonumber(active.id) > 0 then
+  target_ws = active.id
+end
 local wins = hl.get_windows and hl.get_windows() or {{}}
 for _, w in ipairs(wins) do
-  if tostring(w.class) == "voltex" and tostring(w.title) == "Voltex" then
-    pcall(function() hl.dispatch(hl.dsp.window.float({{ action = "on", window = w }})) end)
-    pcall(function() hl.dispatch(hl.dsp.window.resize({{ window = w, x = {width}, y = {height} }})) end)
+  if tostring(w.class) == "voltex" then
+    pcall(function() hl.dispatch(hl.dsp.window.tag({{ tag = "-omarchy-titlebar", window = w }})) end)
+    if tostring(w.title) == "Voltex" then
+      local from_ws = nil
+      for _, tag in ipairs(w.tags or {{}}) do
+        local n = tostring(tag):match("^omarchy%-minimized%-from%-(%d+)$")
+        if n then
+          from_ws = tonumber(n)
+          pcall(function() hl.dispatch(hl.dsp.window.tag({{ tag = "-" .. tag, window = w }})) end)
+        end
+      end
+      local cur_ws_id = w.workspace and tonumber(w.workspace.id) or nil
+      local ws_name = w.workspace and tostring(w.workspace.name) or ""
+      local on_special_min = ws_name:find("special:minimized", 1, true) ~= nil
+      if target_ws and (reveal and cur_ws_id ~= target_ws or on_special_min) then
+        local dest = (reveal and target_ws) or from_ws or target_ws
+        pcall(function() hl.dispatch(hl.dsp.window.move({{ workspace = tostring(dest), follow = false, window = w }})) end)
+      end
+      pcall(function() hl.dispatch(hl.dsp.window.float({{ action = "on", window = w }})) end)
+      pcall(function() hl.dispatch(hl.dsp.window.resize({{ window = w, x = {width}, y = {height} }})) end)
+      if reveal then
+        pcall(function() hl.dispatch(hl.dsp.window.center({{ window = w }})) end)
+      end
+    end
   end
 end
 return "ok"
 "#,
+        card_rules = HYPR_CARD_RULES_LUA,
+        reveal = if reveal { "true" } else { "false" },
         width = MINI_W.round() as i64,
         height = height.round() as i64
     );
@@ -215,9 +270,26 @@ fn show_full_main_window(app: &AppHandle) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
-        apply_main_hypr_size(size.height as f64 / scale.max(0.5));
+    let initial_h = window
+        .inner_size()
+        .ok()
+        .zip(window.scale_factor().ok())
+        .map(|(size, scale)| size.height as f64 / scale.max(0.5));
+    if let Some(h) = initial_h {
+        apply_main_hypr_size(h, true);
     }
+    // Re-apply once the window has mapped and any compositor bar state settled.
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(180));
+        if let Some(w) = app_handle.get_webview_window("main") {
+            if w.is_visible().unwrap_or(false) {
+                if let (Ok(size), Ok(scale)) = (w.inner_size(), w.scale_factor()) {
+                    apply_main_hypr_size(size.height as f64 / scale.max(0.5), true);
+                }
+            }
+        }
+    });
     let _ = app.emit_to("main", "window-mode", "full");
 }
 
@@ -890,7 +962,7 @@ fn resize_main_card(
         width: MINI_W,
         height: target,
     }));
-    apply_main_hypr_size(target);
+    apply_main_hypr_size(target, false);
     Ok(())
 }
 
@@ -1107,6 +1179,7 @@ fn show_mini_popup(app: &AppHandle, payload: Option<MiniPayload>) -> Result<(), 
         .min_inner_size(1.0, 1.0)
         .resizable(true)
         .decorations(false)
+        .transparent(true)
         .always_on_top(true)
         .visible(false)
         .build()

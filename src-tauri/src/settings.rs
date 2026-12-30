@@ -25,6 +25,8 @@ pub struct AppSettings {
     pub kokoro_dir: String,
     #[serde(default = "default_kokoro_speaker")]
     pub kokoro_speaker: u32,
+    #[serde(default)]
+    pub favorite_voices: Vec<String>,
 }
 
 fn default_piper_placeholder() -> String {
@@ -119,6 +121,7 @@ impl AppSettings {
                 .into_owned(),
             kokoro_dir: kokoro_dir.to_string_lossy().into_owned(),
             kokoro_speaker: default_kokoro_speaker(),
+            favorite_voices: Vec::new(),
         }
     }
 
@@ -167,6 +170,18 @@ impl AppSettings {
         if self.capture_shortcut.trim().is_empty() {
             self.capture_shortcut = defaults.capture_shortcut.clone();
         }
+        let mut seen = std::collections::HashSet::new();
+        self.favorite_voices = std::mem::take(&mut self.favorite_voices)
+            .into_iter()
+            .map(|v| v.trim().to_string())
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 1024
+                    && (v.starts_with("piper:") || v.starts_with("kokoro:"))
+                    && seen.insert(v.clone())
+            })
+            .take(100)
+            .collect();
     }
 
     pub fn save(&self, config_dir: &Path) -> Result<(), String> {
@@ -364,9 +379,16 @@ mod tests {
             kokoro_python: String::new(),
             kokoro_dir: String::new(),
             kokoro_speaker: 3,
+            favorite_voices: vec![
+                " kokoro:3 ".into(),
+                "kokoro:3".into(),
+                "".into(),
+                "bogus".into(),
+            ],
         };
         let defaults = AppSettings::defaults(Path::new("/home/alice"), Path::new("/tmp/ra"));
         s.sanitize(&defaults);
+        assert_eq!(s.favorite_voices, vec!["kokoro:3".to_string()]);
         assert_eq!(s.speech_speed, 2.5);
         assert_eq!(
             s.piper_bin,

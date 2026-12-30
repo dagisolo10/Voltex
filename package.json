@@ -1,7 +1,7 @@
 {
     "name": "voltex",
     "private": true,
-    "version": "0.1.0",
+    "version": "0.2.0",
     "type": "module",
     "scripts": {
         "dev": "vite",
@@ -15,7 +15,10 @@
         "package:arch": "python scripts/build-arch-package.py",
         "update": "python scripts/desktop-package.py --install",
         "package:desktop": "python scripts/desktop-package.py",
-        "package:windows": "python scripts/build-windows-package.py"
+        "package:windows": "python scripts/build-windows-package.py",
+        "dev:extension": "echo \"Load dist-extension/ as unpacked after build:extension (or run build:extension --watch per target)\"",
+        "build:extension": "rm -rf dist-extension && EXT_TARGET=popup vite build --config extension/vite.config.ts && EXT_TARGET=background vite build --config extension/vite.config.ts && EXT_TARGET=content vite build --config extension/vite.config.ts && cp extension/manifest.json dist-extension/manifest.json && mkdir -p dist-extension/icons && cp extension/public/icons/* dist-extension/icons/ && mkdir -p dist-extension/svgs && cp extension/public/svgs/*.svg dist-extension/svgs/",
+        "check:extension": "tsc -p extension/tsconfig.json --noEmit"
     },
     "dependencies": {
         "@base-ui/react": "^1.10.0",
@@ -35,6 +38,7 @@
     },
     "devDependencies": {
         "@tauri-apps/cli": "^2",
+        "@types/chrome": "^0.3.10",
         "@types/node": "^26.6.12",
         "@types/react": "^19.1.8",
         "@types/react-dom": "^19.1.6",

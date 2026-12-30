@@ -113,7 +113,9 @@ pub enum TtsError {
     #[error("Kokoro is not ready: {0}")]
     KokoroNotReady(String),
 
-    #[error("Kokoro could not pronounce some words: {0}. Try a Piper voice for this passage, or remove the problematic symbol.")]
+    #[error(
+        "Kokoro could not pronounce some words: {0}. Try a Piper voice for this passage, or remove the problematic symbol."
+    )]
     KokoroPronunciation(String),
 
     #[error("Failed to start speech engine: {0}")]
@@ -228,8 +230,8 @@ fn normalized_text(text: &str) -> String {
         };
         // Normalize dash/minus variants that many TTS tokenizers choke on.
         ch = match ch {
-            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' | '\u{FE58}'
-            | '\u{FE63}' | '\u{FF0D}' => '-',
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}'
+            | '\u{FF0D}' => '-',
             _ => ch,
         };
         // Em/en dashes become a pause; hyphens/minus become spaces so Kokoro
@@ -284,15 +286,8 @@ pub fn validate_text(text: &str) -> Result<(), TtsError> {
 }
 
 pub fn prepare_text(text: &str) -> Result<String, TtsError> {
-    let trimmed = normalized_text(text);
-    if trimmed.is_empty() {
-        return Err(TtsError::EmptyText);
-    }
-    let char_count = trimmed.chars().count();
-    if char_count > MAX_TEXT_CHARS {
-        return Err(TtsError::TextTooLong(char_count));
-    }
-    Ok(trimmed)
+    validate_text(text)?;
+    Ok(normalized_text(text))
 }
 
 pub async fn synthesize(

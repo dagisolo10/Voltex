@@ -1,6 +1,7 @@
 import AudioPlayer, { type AudioPlayerHandle, type PlaybackActivity, type PlayerTrack } from "@/components/player/audio-player";
 import SettingsDialog, { type AppSettings, type DependenciesReport, type HotkeyStatus, type VoiceInfo } from "@/components/settings-dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { VoiceSelector } from "@/components/voice-selector";
 import { makePassageTitle } from "@/lib/format";
 import { KOKORO_VOICES } from "@/lib/kokoro-voices";
@@ -158,10 +159,13 @@ export function App() {
             cancelAnimationFrame(raf);
             raf = requestAnimationFrame(() => {
                 if (disposed) return;
-                // Measure the content itself, never the viewport. The wrapper has
-                // 10px of padding on each edge.
-                pending = Math.ceil(el.getBoundingClientRect().height + 20);
-                if (pending > 20) void flush();
+                // Measure the content itself, never the viewport, plus the outer
+                // transparent margin so shadows never get clipped.
+                const wrapper = el.parentElement;
+                const cs = wrapper ? getComputedStyle(wrapper) : null;
+                const padY = cs ? parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) : 0;
+                pending = Math.ceil(el.getBoundingClientRect().height + padY);
+                if (pending > padY) void flush();
             });
         };
         sync();
@@ -618,26 +622,39 @@ export function App() {
     }, [isMini, showNotice]);
 
     return (
-        <div className="w-full bg-[#0b0b0c] p-2.5 text-[#262626] select-none" data-phase={phase} data-mode={isMini ? "mini" : "card"} data-source={sourceLabel} data-status-detail={statusDetail}>
+        <div className="w-full bg-transparent p-5 text-[#f5f5f3] select-none" data-phase={phase} data-mode={isMini ? "mini" : "card"} data-source={sourceLabel} data-status-detail={statusDetail}>
             <div ref={miniContentRef} className="w-full" data-part="card-content">
                 {(errorMessage || notice || (deps && !deps.allReady)) && (
-                    <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-[#fbfbf9] px-3 py-2 text-xs" role="status">
+                    <div
+                        className="mb-3 flex items-center justify-between gap-2 rounded-2xl bg-[#1b1b1b] px-3 py-2 text-xs text-[#f3f3f1] shadow-[0_14px_28px_-10px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] ring-1 ring-white/8"
+                        role="status"
+                    >
                         <span className="flex min-w-0 items-center gap-2">
-                            {errorMessage && <AlertCircle size={14} className="shrink-0 text-[#b0341f]" />}
+                            {errorMessage && <AlertCircle size={14} className="shrink-0 text-[#eb5f2f]" />}
                             <span className="line-clamp-3">{errorMessage || notice || "Speech or capture dependencies need attention."}</span>
                         </span>
                         {(errorMessage || notice) && (
-                            <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label="Dismiss message"
-                                onClick={() => {
-                                    setErrorMessage(null);
-                                    setNotice(null);
-                                }}
-                            >
-                                <X />
-                            </Button>
+                            <Tooltip>
+                                <TooltipTrigger
+                                    render={
+                                        <Button
+                                            variant="ghost"
+                                            size="icon-xs"
+                                            className="text-[#a8a8a2] hover:bg-white/8 hover:text-white"
+                                            aria-label="Dismiss message"
+                                            onClick={() => {
+                                                setErrorMessage(null);
+                                                setNotice(null);
+                                            }}
+                                        >
+                                            <X />
+                                        </Button>
+                                    }
+                                />
+                                <TooltipContent side="bottom" align="end">
+                                    Dismiss
+                                </TooltipContent>
+                            </Tooltip>
                         )}
                     </div>
                 )}
@@ -662,44 +679,85 @@ export function App() {
                     onTextOpenChange={setMiniTextOpen}
                     toolbar={
                         <div className="mb-3 grid grid-cols-[minmax(0,1fr)_minmax(0,15rem)_auto] items-center gap-3">
-                            <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[#73736d]" data-tauri-drag-region title={statusDetail}>
-                                Voltex
-                            </span>
+                            <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region title={statusDetail}>
+                                <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[linear-gradient(180deg,#3a3a3a_0%,#242424_100%)] shadow-[0_6px_12px_-4px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/8">
+                                    <span className="flex items-end gap-0.5">
+                                        <span className="h-1.5 w-0.5 rounded-full bg-[#eb5f2f]" />
+                                        <span className="h-2.5 w-0.5 rounded-full bg-[#eb5f2f]" />
+                                        <span className="h-1.75 w-0.5 rounded-full bg-[#eb5f2f]" />
+                                    </span>
+                                </span>
+                                <span className="truncate text-xs font-semibold tracking-[0.01em] text-[#d8d8d2]">Voltex</span>
+                            </div>
                             <div className="min-w-0">{settings && <VoiceSelector settings={settings} voices={voices} onChange={(patch) => void savePreferences(patch)} />}</div>
                             <div className="flex shrink-0 items-center gap-2">
-                                <Button
-                                    variant="outline"
-                                    size="icon"
-                                    title="Read from screen"
-                                    aria-label="Read from screen"
-                                    disabled={phase === "capturing" || phase === "extracting"}
-                                    onClick={isMini ? handleMiniCapture : () => void handleScreenRead("button")}
-                                >
-                                    <ScanText />
-                                </Button>
-                                <Button
-                                    variant="outline"
-                                    size="icon"
-                                    title={`Read selection · ${shortcutDisplay}`}
-                                    aria-label="Read selection"
-                                    disabled={phase === "capturing" || phase === "extracting"}
-                                    onClick={() => void handleReadSelection()}
-                                >
-                                    <Highlighter />
-                                </Button>
-                                <Button
-                                    variant="outline"
-                                    size="icon"
-                                    title={hotkey?.message ?? "Settings"}
-                                    aria-label="Settings"
-                                    aria-expanded={settingsOpen}
-                                    onClick={() => setSettingsOpen((open) => !open)}
-                                >
-                                    <Settings2 />
-                                </Button>
-                                <Button variant="ghost" size="icon" aria-label="Close window" onClick={() => void closeCard()}>
-                                    <X />
-                                </Button>
+                                <Tooltip>
+                                    <TooltipTrigger
+                                        render={
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
+                                                aria-label="Read from screen"
+                                                disabled={phase === "capturing" || phase === "extracting"}
+                                                onClick={isMini ? handleMiniCapture : () => void handleScreenRead("button")}
+                                            >
+                                                <ScanText />
+                                            </Button>
+                                        }
+                                    />
+                                    <TooltipContent side="bottom">
+                                        Read from screen <kbd>OCR</kbd>
+                                    </TooltipContent>
+                                </Tooltip>
+                                <Tooltip>
+                                    <TooltipTrigger
+                                        render={
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
+                                                aria-label="Read selection"
+                                                disabled={phase === "capturing" || phase === "extracting"}
+                                                onClick={() => void handleReadSelection()}
+                                            >
+                                                <Highlighter />
+                                            </Button>
+                                        }
+                                    />
+                                    <TooltipContent side="bottom">
+                                        Read selection <kbd>{shortcutDisplay}</kbd>
+                                    </TooltipContent>
+                                </Tooltip>
+                                <Tooltip>
+                                    <TooltipTrigger
+                                        render={
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                className="bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] text-[#d4d4ce] shadow-[0_6px_14px_-4px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_2px_rgba(0,0,0,0.4)] ring-1 ring-white/8 hover:bg-[linear-gradient(180deg,#3d3d3d_0%,#2c2c2c_100%)] hover:text-white"
+                                                aria-label="Settings"
+                                                aria-expanded={settingsOpen}
+                                                onClick={() => setSettingsOpen((open) => !open)}
+                                            >
+                                                <Settings2 />
+                                            </Button>
+                                        }
+                                    />
+                                    <TooltipContent side="bottom">{hotkey?.message ?? "Settings"}</TooltipContent>
+                                </Tooltip>
+                                <Tooltip>
+                                    <TooltipTrigger
+                                        render={
+                                            <Button variant="ghost" size="icon" className="text-[#9a9a94] hover:bg-white/6 hover:text-white" aria-label="Close window" onClick={() => void closeCard()}>
+                                                <X />
+                                            </Button>
+                                        }
+                                    />
+                                    <TooltipContent side="bottom" align="end">
+                                        {isMini ? "Close" : "Hide window"}
+                                    </TooltipContent>
+                                </Tooltip>
                             </div>
                         </div>
                     }

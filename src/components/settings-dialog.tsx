@@ -12,6 +12,7 @@ export interface AppSettings {
     kokoroPython: string;
     kokoroDir: string;
     kokoroSpeaker: number;
+    favoriteVoices: string[];
 }
 
 export interface VoiceInfo {
@@ -58,19 +59,28 @@ export default function SettingsDialog({ initialSettings, onClose, onSave }: { i
         setShortcut(parts.join("+"));
     };
     return (
-        <section aria-label="Settings" className="mt-3 space-y-3 rounded-2xl bg-[#f0f0ec] p-3 ring-1 ring-black/5">
+        <section
+            aria-label="Settings"
+            className="mt-1 mb-3 space-y-3 rounded-2xl bg-[#232323] p-3.5 shadow-[0_10px_22px_-6px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-white/6"
+        >
             <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">Settings</h2>
-                <Button variant="outline" size="icon-sm" onClick={onClose} aria-label="Close settings">
+                <h2 className="text-sm font-semibold text-[#f3f3f1]">Settings</h2>
+                <Button variant="ghost" size="icon-sm" className="text-[#cfcfc9] hover:bg-white/8 hover:text-white" onClick={onClose} aria-label="Close settings">
                     <X />
                 </Button>
             </div>
-            <label className="block space-y-1.5 text-xs font-medium text-[#666660]">
+            <label className="block space-y-1.5 text-xs font-medium text-[#b8b8b2]">
                 <span>Capture shortcut</span>
-                <Input value={shortcut} onKeyDown={captureShortcut} onChange={(e) => setShortcut(e.target.value)} />
+                <Input
+                    className="border-white/10 bg-[#1a1a1a] text-[#f3f3f1] shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)]"
+                    value={shortcut}
+                    onKeyDown={captureShortcut}
+                    onChange={(e) => setShortcut(e.target.value)}
+                />
             </label>
             <Button
                 size="sm"
+                className="bg-[linear-gradient(180deg,#eb5f2f_0%,#d54e22_100%)] text-white shadow-[0_8px_18px_-6px_rgba(235,95,47,0.5),inset_0_1px_0_rgba(255,255,255,0.25)] hover:brightness-110"
                 disabled={saving || !shortcut.trim()}
                 onClick={async () => {
                     setSaving(true);

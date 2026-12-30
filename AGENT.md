@@ -21,7 +21,8 @@ Offline Linux and Windows Voltex desktop reader using Tauri v2, React, TypeScrip
 - `bun run update` builds and opens the platform installer, using Pacman on Arch and NSIS on Windows.
 - `bun run package:desktop` builds without installing. Windows builds produce NSIS and MSI installers.
 - Windows capture uses a PowerShell region overlay and Tesseract. Highlighted text uses UI Automation. Global shortcuts use a Windows message thread.
-- The manually triggered Windows installers workflow builds and uploads Windows installers.
+- The Windows installers workflow builds NSIS + MSI installers on `workflow_dispatch` (uploads an artifact) and on `v*` tag pushes (attaches installers directly to the GitHub release for that tag).
+- `extension/` is a standalone Chrome MV3 extension using browser `speechSynthesis` voices (not connected to the desktop app). `bun run check:extension` typechecks it; `bun run build:extension` writes the load-unpacked directory `dist-extension/`.
 
 ## Local data and testing
 

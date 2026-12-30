@@ -1,32 +1,47 @@
+import WaveformArtwork from "@/components/player/waveform-artwork";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import WaveformArtwork from "@/components/player/waveform-artwork";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { clamp, formatTime } from "@/lib/format";
 import { decodeWavPcm, PcmSpectrumAnalyzer, type SpectrumSource } from "@/lib/pcm-spectrum";
-import { Textarea } from "@/components/ui/textarea";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, ChevronDown, ChevronUp, Download, Highlighter, Loader2, Pause, Play, Repeat, RotateCcw, ScanText, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX, X } from "lucide-react";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type ReactNode, type KeyboardEvent, type PointerEvent } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactElement, type ReactNode } from "react";
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const INITIAL_VOLUME = 0.85;
 
-// Convex, raised surfaces ("bump towards you" depth shadows).
+// Convex, raised surfaces ("bump towards you" depth shadows) — matched to extension.
 const RAISED_ICON_CLASS =
-    "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#3c3c3c] bg-[linear-gradient(180deg,#ffffff_0%,#f0f0ed_100%)] shadow-[0_5px_11px_-2px_rgba(0,0,0,0.18),0_2px_4px_rgba(0,0,0,0.10),inset_0_1.5px_0_#ffffff,inset_0_-1.5px_2px_rgba(0,0,0,0.06)] transition-all duration-150 select-none hover:-translate-y-[1px] hover:text-[#121212] hover:shadow-[0_8px_16px_-3px_rgba(0,0,0,0.22),0_3px_6px_rgba(0,0,0,0.12),inset_0_1.5px_0_#ffffff] active:translate-y-[0.5px] active:shadow-[0_1px_3px_rgba(0,0,0,0.2),inset_0_2px_4px_rgba(0,0,0,0.12)] disabled:cursor-default disabled:opacity-35 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#eb5f2f]/70";
+    "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#d8d8d3] bg-[linear-gradient(180deg,#3a3a3a_0%,#2a2a2a_100%)] shadow-[0_8px_16px_-4px_rgba(0,0,0,0.55),0_3px_6px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1.5px_3px_rgba(0,0,0,0.35)] ring-1 ring-white/[0.06] transition-all duration-150 select-none hover:-translate-y-[1px] hover:text-[#ffffff] hover:shadow-[0_10px_20px_-4px_rgba(0,0,0,0.62),0_4px_8px_rgba(0,0,0,0.32),inset_0_1px_0_rgba(255,255,255,0.18)] active:translate-y-[0.5px] active:shadow-[0_2px_5px_rgba(0,0,0,0.35),inset_0_2px_4px_rgba(0,0,0,0.28)] disabled:cursor-default disabled:opacity-35 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#eb5f2f]/70";
 
 const PLAY_CIRCLE_CLASS =
-    "flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#222222] bg-[radial-gradient(circle_at_50%_25%,#ffffff_0%,#f7f7f5_60%,#e8e8e3_100%)] shadow-[0_7px_16px_rgba(0,0,0,0.4),0_2px_5px_rgba(0,0,0,0.3),inset_0_2px_1px_#ffffff,inset_0_-2px_4px_rgba(0,0,0,0.1)] transition-all duration-150 select-none hover:-translate-y-[1px] hover:shadow-[0_10px_20px_rgba(0,0,0,0.44),0_3px_6px_rgba(0,0,0,0.32),inset_0_2px_1px_#ffffff] active:translate-y-[1px] active:shadow-[0_2px_5px_rgba(0,0,0,0.35),inset_0_2px_4px_rgba(0,0,0,0.14)] disabled:cursor-default disabled:opacity-45 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80";
+    "flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#1f1f1f] bg-[radial-gradient(circle_at_50%_25%,#ffffff_0%,#f7f7f5_58%,#e6e6e1_100%)] shadow-[0_10px_22px_-4px_rgba(0,0,0,0.65),0_4px_8px_rgba(0,0,0,0.35),inset_0_2px_1px_#ffffff,inset_0_-2px_4px_rgba(0,0,0,0.1)] ring-1 ring-black/10 transition-all duration-150 select-none hover:-translate-y-[1px] hover:shadow-[0_14px_26px_-4px_rgba(0,0,0,0.7),0_5px_10px_rgba(0,0,0,0.38),inset_0_2px_1px_#ffffff] active:translate-y-[1px] active:shadow-[0_3px_8px_rgba(0,0,0,0.4),inset_0_2px_4px_rgba(0,0,0,0.14)] disabled:cursor-default disabled:opacity-45 disabled:hover:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#eb5f2f]/70";
 
 const PILL_STYLE: CSSProperties = {
+    border: "1px solid rgba(255,255,255,0.06)",
     background: "linear-gradient(180deg, #303030 0%, #242424 55%, #1c1c1c 100%)",
     boxShadow: "0 16px 30px -10px rgba(0,0,0,0.5), 0 6px 14px -4px rgba(0,0,0,0.35), 0 2px 4px rgba(0,0,0,0.22), inset 0 1.5px 1px rgba(255,255,255,0.16), inset 0 -2px 4px rgba(0,0,0,0.5)",
 };
 
 const CARD_STYLE: CSSProperties = {
-    boxShadow: "0 32px 64px -20px rgba(0,0,0,0.85), 0 14px 28px -10px rgba(0,0,0,0.6), 0 3px 8px rgba(0,0,0,0.35), inset 0 1.5px 0 rgba(255,255,255,1)",
+    border: "1px solid rgba(255,255,255,0.08)",
+    background: "linear-gradient(180deg, #1e1e1e 0%, #181818 100%)",
+    boxShadow: "0 28px 60px -18px rgba(0,0,0,0.8), 0 10px 24px -10px rgba(0,0,0,0.55), 0 2px 6px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.08)",
 };
+
+function Hint({ label, children, side = "top", align = "center" }: { label: ReactNode; children: ReactElement; side?: "top" | "bottom"; align?: "start" | "center" | "end" }) {
+    return (
+        <Tooltip>
+            <TooltipTrigger render={children} />
+            <TooltipContent side={side} align={align}>
+                {label}
+            </TooltipContent>
+        </Tooltip>
+    );
+}
 
 export type PlaybackActivity = "idle" | "playing" | "paused" | "ended";
 
@@ -553,7 +568,7 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             ? "#e5b454"
             : resolvedStatusLabel === "Error"
               ? "#e05244"
-              : "#b0b0aa";
+              : "#6f6f69";
 
     return (
         <div
@@ -564,53 +579,72 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
             data-duration={duration.toFixed(3)}
             data-text-open={isTextOpen}
         >
-            <Card className="relative w-full gap-0 overflow-visible rounded-[28px] bg-[#fbfbf9] px-5 pt-4 pb-2 text-[#262626] ring-1 ring-black/5" style={CARD_STYLE}>
+            <Card className="relative w-full gap-0 overflow-visible rounded-[22px] px-5 pt-4 pb-2 text-[#f5f5f3] ring-0" style={CARD_STYLE}>
                 {toolbar}
+                {settingsPanel}
                 {/* Header: title + live status subtitle */}
                 <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
-                        <div className="truncate text-[18px] leading-6 font-semibold tracking-[-0.02em] text-[#2b2b2b]" title={currentTrack?.title ?? "Audio"}>
+                        <div className="truncate text-[18px] leading-6 font-semibold tracking-[-0.02em] text-[#f3f3f1]" title={currentTrack?.title ?? "Audio"}>
                             {currentTrack?.title ?? "Audio"}
                         </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[12px] leading-4 text-[#7f7f7f]" data-state-badge={resolvedStatusLabel}>
+                        <div className="mt-1 flex items-center gap-1.5 text-[12px] leading-4 text-[#9a9a95]" data-state-badge={resolvedStatusLabel}>
                             <span className={`size-1.5 shrink-0 rounded-full ${isBusy || isPlaying ? "dot-pulse" : ""}`} style={{ backgroundColor: statusDotColor }} />
-                            <span className="shrink-0 font-medium text-[#626262]">{resolvedStatusLabel}</span>
-                            <span className="shrink-0 text-[#b5b5b0]">·</span>
-                            <span className="truncate text-[#8a8a85]" title={playbackError ?? currentTrack?.subtitle ?? "Ready to read"}>
+                            <span className="shrink-0 font-medium text-[#d0d0ca]">{resolvedStatusLabel}</span>
+                            <span className="shrink-0 text-[#6f6f6a]">·</span>
+                            <span className="truncate text-[#a8a8a2]" title={playbackError ?? currentTrack?.subtitle ?? "Ready to read"}>
                                 {playbackError ? "Playback error" : isEnded && !isPlaying ? "Finished reading" : (currentTrack?.subtitle ?? "Ready to read")}
                             </span>
                         </div>
                     </div>
                     {isBusy && onCancelBusy && (
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            type="button"
-                            onClick={onCancelBusy}
-                            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#242424] text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0"
-                            title="Cancel current operation"
-                            aria-label="Cancel ongoing work"
-                        >
-                            <X size={13} strokeWidth={2.4} />
-                        </Button>
+                        <Hint label="Cancel current operation" side="bottom" align="end">
+                            <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                type="button"
+                                onClick={onCancelBusy}
+                                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#242424] text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.2)] transition-transform hover:-translate-y-px active:translate-y-0"
+                                aria-label="Cancel ongoing work"
+                            >
+                                <X size={13} strokeWidth={2.4} />
+                            </Button>
+                        </Hint>
                     )}
                 </div>
 
                 {/* Raised dark player pill (reference: #242424 full-round pill, white play circle, EQ bars, time) */}
                 <div className="mt-3.5 flex h-15 items-center gap-3 rounded-full px-3.5" style={PILL_STYLE} data-part="player-pill">
-                    <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        type="button"
-                        className={PLAY_CIRCLE_CLASS}
-                        onClick={togglePlayButton}
-                        disabled={!currentTrack}
-                        title={!currentTrack ? "No passage loaded yet" : isPlaying ? "Pause (Space)" : isEnded ? "Play again" : "Play (Space)"}
-                        aria-label={isPlaying ? "Pause" : isEnded ? "Replay" : "Play"}
-                        data-part="play-button"
+                    <Hint
+                        label={
+                            !currentTrack ? (
+                                "No passage loaded yet"
+                            ) : isPlaying ? (
+                                <>
+                                    Pause <kbd>Space</kbd>
+                                </>
+                            ) : isEnded ? (
+                                "Play again"
+                            ) : (
+                                <>
+                                    Play <kbd>Space</kbd>
+                                </>
+                            )
+                        }
                     >
-                        {isPlaying ? <Pause size={15} fill="currentColor" strokeWidth={0} /> : <Play size={16} fill="currentColor" strokeWidth={0} className="ml-0.5" />}
-                    </Button>
+                        <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            type="button"
+                            className={PLAY_CIRCLE_CLASS}
+                            onClick={togglePlayButton}
+                            disabled={!currentTrack}
+                            aria-label={isPlaying ? "Pause" : isEnded ? "Replay" : "Play"}
+                            data-part="play-button"
+                        >
+                            {isPlaying ? <Pause size={16} strokeWidth={1.8} fill="currentColor" /> : <Play size={16} strokeWidth={1.8} fill="currentColor" className="ml-0.5" />}
+                        </Button>
+                    </Hint>
 
                     <div className="h-10 min-w-0 flex-1" aria-label="Voice equalizer">
                         <WaveformArtwork analyserRef={analyserRef} active={isPlaying} className="h-full w-full" />
@@ -623,7 +657,7 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
 
                 {/* Slim timeline: current time, seek bar, remaining time */}
                 <div className="mt-2.5 flex items-center gap-2.5 px-0.5">
-                    <span className="w-8 shrink-0 text-right text-[11px] text-[#8a8a85] tabular-nums" data-part="current-time">
+                    <span className="w-8 shrink-0 text-right text-[11px] text-[#a8a8a2] tabular-nums" data-part="current-time">
                         {formatTime(currentTime)}
                     </span>
                     <div
@@ -644,18 +678,22 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                         onPointerCancel={handleSeekPointerUp}
                         onKeyDown={handleSeekKeyDown}
                     >
-                        <div className="relative h-1.25 w-full rounded-full bg-[#e2e2dd] shadow-[inset_0_1px_2px_rgba(0,0,0,0.14)]">
-                            <div className="absolute inset-y-0 left-0 rounded-full bg-[#2c2c2c]" style={{ width: `${ratio * 100}%` }} data-progress={ratio.toFixed(3)} />
+                        <div className="relative h-1.25 w-full rounded-full bg-[#3a3a38] shadow-[inset_0_1px_3px_rgba(0,0,0,0.45)]">
+                            <div
+                                className="absolute inset-y-0 left-0 rounded-full bg-[linear-gradient(90deg,#eb5f2f_0%,#f08a63_100%)] shadow-[0_0_10px_rgba(235,95,47,0.35)]"
+                                style={{ width: `${ratio * 100}%` }}
+                                data-progress={ratio.toFixed(3)}
+                            />
                             {/* Raised knob that bumps above the card surface */}
                             <div
-                                className={`absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle_at_50%_30%,#ffffff_0%,#ecece8_100%)] shadow-[0_2px_5px_rgba(0,0,0,0.35),0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_#ffffff] ring-1 ring-black/10 transition-transform ${
+                                className={`absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle_at_50%_30%,#ffffff_0%,#ecece8_100%)] shadow-[0_3px_8px_rgba(0,0,0,0.45),0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_#ffffff] ring-1 ring-black/20 transition-transform ${
                                     isScrubbing ? "scale-125" : "scale-100"
                                 }`}
                                 style={{ left: `${ratio * 100}%` }}
                             />
                         </div>
                     </div>
-                    <span className="w-9 shrink-0 text-[11px] text-[#8a8a85] tabular-nums" title="Total duration" data-part="total-time">
+                    <span className="w-9 shrink-0 text-[11px] text-[#a8a8a2] tabular-nums" title="Total duration" data-part="total-time">
                         {formatTime(duration)}
                     </span>
                 </div>
@@ -663,78 +701,43 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                 {/* Bottom row: transport icon buttons (left) and minimal utility icons (right) */}
                 <div className="mt-2 flex items-center justify-between gap-3 px-0.5">
                     <div className="flex shrink-0 items-center gap-2">
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            type="button"
-                            className={RAISED_ICON_CLASS}
-                            onClick={handlePrev}
-                            disabled={!currentTrack}
-                            title="Previous passage (restarts current if under 3s in)"
-                            aria-label="Previous"
-                        >
-                            <SkipBack size={13} strokeWidth={2.2} fill="currentColor" />
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            type="button"
-                            className={RAISED_ICON_CLASS}
-                            onClick={restartPlayback}
-                            disabled={!currentTrack}
-                            title="Restart current passage from beginning"
-                            aria-label="Restart"
-                        >
-                            <RotateCcw size={13} strokeWidth={2.2} />
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            type="button"
-                            className={RAISED_ICON_CLASS}
-                            onClick={stopPlayback}
-                            disabled={!currentTrack}
-                            title="Stop playback and return to start"
-                            aria-label="Stop"
-                        >
-                            <Square size={10} strokeWidth={0} fill="currentColor" />
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            type="button"
-                            className={RAISED_ICON_CLASS}
-                            onClick={handleNext}
-                            disabled={!currentTrack}
-                            title={hasNext ? "Next passage in this session" : "Restart current passage"}
-                            aria-label="Next"
-                        >
-                            <SkipForward size={13} strokeWidth={2.2} fill="currentColor" />
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            type="button"
-                            className={`${RAISED_ICON_CLASS} ${repeat ? "text-[#eb5f2f]!" : ""}`}
-                            onClick={() => setRepeat((r) => !r)}
-                            title={repeat ? "Repeat is ON — click to turn off" : "Repeat current passage"}
-                            aria-label="Repeat"
-                            aria-pressed={repeat}
-                        >
-                            <Repeat size={13} strokeWidth={2.2} />
-                        </Button>
-
-                        {/* Volume icon (click mutes/unmutes; hover reveals slim volume slider) */}
-                        <div ref={volumeControlRef} className="group relative">
+                        <Hint label={hasPrev && currentTime >= 3 ? "Previous passage" : "Restart from beginning"}>
+                            <Button variant="ghost" size="icon-sm" type="button" className={RAISED_ICON_CLASS} onClick={handlePrev} disabled={!currentTrack} aria-label="Previous">
+                                <SkipBack size={13} strokeWidth={2.2} fill="currentColor" />
+                            </Button>
+                        </Hint>
+                        <Hint label="Restart from beginning">
+                            <Button variant="ghost" size="icon-sm" type="button" className={RAISED_ICON_CLASS} onClick={restartPlayback} disabled={!currentTrack} aria-label="Restart">
+                                <RotateCcw size={13} strokeWidth={2.2} />
+                            </Button>
+                        </Hint>
+                        <Hint label="Stop">
+                            <Button variant="ghost" size="icon-sm" type="button" className={RAISED_ICON_CLASS} onClick={stopPlayback} disabled={!currentTrack} aria-label="Stop">
+                                <Square size={12} strokeWidth={0} fill="currentColor" />
+                            </Button>
+                        </Hint>
+                        <Hint label={hasNext ? "Next passage" : "Restart passage"}>
+                            <Button variant="ghost" size="icon-sm" type="button" className={RAISED_ICON_CLASS} onClick={handleNext} disabled={!currentTrack} aria-label="Next">
+                                <SkipForward size={13} strokeWidth={2.2} fill="currentColor" />
+                            </Button>
+                        </Hint>
+                        <Hint label={repeat ? "Repeat on" : "Repeat off"}>
                             <Button
                                 variant="ghost"
                                 size="icon-sm"
                                 type="button"
-                                className={RAISED_ICON_CLASS}
-                                onClick={toggleMute}
-                                title={effectiveVolume === 0 ? "Unmute (hover for volume slider)" : `Mute (volume ${Math.round(effectiveVolume * 100)}% — hover to adjust)`}
-                                aria-label={effectiveVolume === 0 ? "Unmute" : "Mute"}
+                                className={`${RAISED_ICON_CLASS} ${repeat ? "bg-[linear-gradient(180deg,#3f302b_0%,#2e2522_100%)]! text-[#eb5f2f]!" : ""}`}
+                                onClick={() => setRepeat((r) => !r)}
+                                aria-label="Repeat"
+                                aria-pressed={repeat}
                             >
+                                <Repeat size={14} strokeWidth={2} />
+                            </Button>
+                        </Hint>
+
+                        {/* Volume icon (click mutes/unmutes; hover reveals slim volume slider) */}
+                        <div ref={volumeControlRef} className="group relative">
+                            <Button variant="ghost" size="icon-sm" type="button" className={RAISED_ICON_CLASS} onClick={toggleMute} aria-label={effectiveVolume === 0 ? "Unmute" : "Mute"}>
                                 <VolumeIcon size={14} strokeWidth={2} />
                             </Button>
                             <div className="pointer-events-none absolute bottom-9 left-1/2 z-20 -translate-x-1/2 opacity-0 transition-all duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
@@ -769,7 +772,10 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                                 onSpeedChange?.(speed);
                             }}
                         >
-                            <SelectTrigger aria-label="Playback speed" className="h-9 w-20 shrink-0 rounded-full px-3 text-sm font-semibold tabular-nums">
+                            <SelectTrigger
+                                aria-label="Playback speed"
+                                className="h-9 w-20 shrink-0 rounded-full border-white/10 bg-[linear-gradient(180deg,#353535_0%,#262626_100%)] px-3 text-sm font-semibold text-[#f0f0ee] tabular-nums shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_10px_-4px_rgba(0,0,0,0.5)]"
+                            >
                                 <SelectValue>{playbackRate}×</SelectValue>
                             </SelectTrigger>
                             <SelectContent align="end" alignItemWithTrigger={false}>
@@ -782,29 +788,30 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                         </Select>
 
                         {/* Download as icon-only */}
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            type="button"
-                            className={`${RAISED_ICON_CLASS} ${downloadState === "saved" ? "text-emerald-600!" : ""}`}
-                            onClick={() => void handleDownload()}
-                            disabled={!currentTrack || downloadState === "saving"}
-                            title={downloadState === "saved" ? "Saved to Downloads" : "Download WAV audio"}
-                            aria-label="Download audio"
-                        >
-                            {downloadState === "saving" ? (
-                                <Loader2 size={14} className="animate-spin" />
-                            ) : downloadState === "saved" ? (
-                                <Check size={14} strokeWidth={2.4} />
-                            ) : (
-                                <Download size={14} strokeWidth={2} />
-                            )}
-                        </Button>
+                        <Hint label={downloadState === "saved" ? "Saved to Downloads" : downloadState === "saving" ? "Saving audio…" : "Download WAV audio"} align="end">
+                            <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                type="button"
+                                className={`${RAISED_ICON_CLASS} ${downloadState === "saved" ? "text-emerald-600!" : ""}`}
+                                onClick={() => void handleDownload()}
+                                disabled={!currentTrack || downloadState === "saving"}
+                                aria-label="Download audio"
+                            >
+                                {downloadState === "saving" ? (
+                                    <Loader2 size={14} className="animate-spin" />
+                                ) : downloadState === "saved" ? (
+                                    <Check size={14} strokeWidth={2.4} />
+                                ) : (
+                                    <Download size={14} strokeWidth={2} />
+                                )}
+                            </Button>
+                        </Hint>
                     </div>
                 </div>
 
                 {playbackError && (
-                    <p className="mt-2 text-[11px] leading-snug text-[#c53b2c]" role="status">
+                    <p className="mt-2 text-[11px] leading-snug text-[#ff7a6a]" role="status">
                         {playbackError}
                     </p>
                 )}
@@ -819,7 +826,7 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                 >
                     <div className="min-h-0 overflow-hidden">
                         <div
-                            className={`rounded-2xl bg-[#f3f3ef] p-3 shadow-[0_10px_22px_-6px_rgba(0,0,0,0.2),0_3px_6px_rgba(0,0,0,0.1),inset_0_1.5px_0_#ffffff] ${compact ? "" : "transition-transform duration-300"} ${
+                            className={`rounded-2xl bg-[#232323] p-3 shadow-[0_10px_22px_-6px_rgba(0,0,0,0.45),0_3px_6px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.06)] ring-1 ring-white/6 ${compact ? "" : "transition-transform duration-300"} ${
                                 isTextOpen ? "translate-y-0" : "translate-y-4"
                             }`}
                         >
@@ -837,31 +844,31 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                                 placeholder="Text to read appears here — edit if needed…"
                                 aria-label="Passage text to read"
                                 spellCheck
-                                className="block max-h-36 min-h-17 w-full resize-none rounded-xl bg-white px-3 py-2 text-[12.5px] leading-normal text-[#2b2b2b] shadow-[0_5px_12px_-3px_rgba(0,0,0,0.14),0_1px_3px_rgba(0,0,0,0.08),inset_0_1px_0_#ffffff] ring-1 ring-black/6 outline-none select-text placeholder:text-[#a5a5a0] focus:ring-[#eb5f2f]/50"
+                                className="block max-h-36 min-h-17 w-full resize-none rounded-xl bg-[#1a1a1a] px-3 py-2 text-[12.5px] leading-normal text-[#f0f0ee] shadow-[inset_0_2px_6px_rgba(0,0,0,0.35)] ring-1 ring-white/8 outline-none select-text placeholder:text-[#7f7f79] focus:ring-[#eb5f2f]/50"
                             />
 
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
                                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                    <span className="text-xs whitespace-nowrap text-[#777770] tabular-nums">{text.length} chars</span>
+                                    <span className="text-xs whitespace-nowrap text-[#a0a09a] tabular-nums">{text.length} chars</span>
                                     {tracks.length > 1 && (
                                         <div className="flex flex-wrap items-center gap-1.5" aria-label="Session passages">
                                             {tracks.slice(-6).map((track, offset) => {
                                                 const idx = tracks.length - Math.min(tracks.length, 6) + offset;
                                                 const active = idx === currentIndex;
                                                 return (
-                                                    <Button
-                                                        key={track.id}
-                                                        variant={active ? "default" : "outline"}
-                                                        size="xs"
-                                                        type="button"
-                                                        className="min-w-6 rounded-full px-2 tabular-nums"
-                                                        onClick={() => onSelectTrack(idx)}
-                                                        title={track.title}
-                                                        aria-label={`Session passage ${idx + 1}`}
-                                                        aria-pressed={active}
-                                                    >
-                                                        {idx + 1}
-                                                    </Button>
+                                                    <Hint key={track.id} label={track.title}>
+                                                        <Button
+                                                            variant={active ? "default" : "outline"}
+                                                            size="xs"
+                                                            type="button"
+                                                            className="min-w-6 rounded-full px-2 tabular-nums"
+                                                            onClick={() => onSelectTrack(idx)}
+                                                            aria-label={`Session passage ${idx + 1}`}
+                                                            aria-pressed={active}
+                                                        >
+                                                            {idx + 1}
+                                                        </Button>
+                                                    </Hint>
                                                 );
                                             })}
                                         </div>
@@ -870,51 +877,60 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
 
                                 <div className="ml-auto flex shrink-0 items-center gap-2">
                                     {onReadSelection && (
-                                        <Button
-                                            variant="outline"
-                                            size="icon-sm"
-                                            type="button"
-                                            className="size-9 rounded-full"
-                                            onClick={onReadSelection}
-                                            disabled={isBusy}
-                                            title="Read highlighted text without copying"
-                                            aria-label="Drawer read selection"
-                                        >
-                                            <Highlighter className="size-4" />
-                                        </Button>
+                                        <Hint label="Read highlighted text">
+                                            <Button
+                                                variant="outline"
+                                                size="icon-sm"
+                                                type="button"
+                                                className="size-9 rounded-full"
+                                                onClick={onReadSelection}
+                                                disabled={isBusy}
+                                                aria-label="Drawer read selection"
+                                            >
+                                                <Highlighter className="size-4" />
+                                            </Button>
+                                        </Hint>
                                     )}
                                     {onCaptureScreen && (
-                                        <Button
-                                            variant="outline"
-                                            size="icon-sm"
-                                            type="button"
-                                            className="size-9 rounded-full"
-                                            onClick={onCaptureScreen}
-                                            disabled={isBusy}
-                                            title="Capture screen region (OCR)"
-                                            aria-label="Drawer capture screen"
-                                        >
-                                            <ScanText className="size-4" />
-                                        </Button>
+                                        <Hint label="Capture screen region (OCR)">
+                                            <Button
+                                                variant="outline"
+                                                size="icon-sm"
+                                                type="button"
+                                                className="size-9 rounded-full"
+                                                onClick={onCaptureScreen}
+                                                disabled={isBusy}
+                                                aria-label="Drawer capture screen"
+                                            >
+                                                <ScanText className="size-4" />
+                                            </Button>
+                                        </Hint>
                                     )}
                                     {isBusy && onCancelBusy ? (
                                         <Button variant="default" size="sm" type="button" className="h-9 rounded-full px-4" onClick={onCancelBusy}>
                                             <Loader2 className="size-4 animate-spin" /> Cancel
                                         </Button>
                                     ) : (
-                                        <Button
-                                            variant="default"
-                                            size="sm"
-                                            type="button"
-                                            className="h-9 min-w-20 rounded-full px-4"
-                                            onClick={() => onReadText?.(text)}
-                                            disabled={text.trim().length === 0 || !onReadText}
-                                            title="Generate speech and read this text (Enter)"
-                                            aria-label="Read text"
+                                        <Hint
+                                            label={
+                                                <>
+                                                    Generate speech <kbd>Enter</kbd>
+                                                </>
+                                            }
                                         >
-                                            <Play className="size-3" fill="currentColor" strokeWidth={0} />
-                                            Read
-                                        </Button>
+                                            <Button
+                                                variant="default"
+                                                size="sm"
+                                                type="button"
+                                                className="h-9 min-w-20 rounded-full px-4"
+                                                onClick={() => onReadText?.(text)}
+                                                disabled={text.trim().length === 0 || !onReadText}
+                                                aria-label="Read text"
+                                            >
+                                                <Play size={12} strokeWidth={0} fill="currentColor" className="ml-px" />
+                                                Read
+                                            </Button>
+                                        </Hint>
                                     )}
                                 </div>
                             </div>
@@ -922,23 +938,22 @@ const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(function Aud
                     </div>
                 </div>
 
-                {settingsPanel}
-
                 {/* Bottom chevron handle: opens the input section upwards, closes it back down */}
                 <div className="mt-1.5 flex h-6 items-center justify-center">
-                    <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        type="button"
-                        onClick={() => setTextOpen(!isTextOpen)}
-                        aria-expanded={isTextOpen}
-                        aria-label={isTextOpen ? "Hide text input" : "Show text input"}
-                        title={isTextOpen ? "Hide text input" : "Show text to read"}
-                        className="flex h-5 w-14 cursor-pointer items-center justify-center rounded-full bg-white text-[#8f8f88] shadow-[0_3px_7px_-1px_rgba(0,0,0,0.14),0_1px_2px_rgba(0,0,0,0.08),inset_0_1px_0_#ffffff] ring-1 ring-black/5 transition-all hover:translate-y-[-0.5px] hover:text-[#2b2b2b] active:translate-y-0"
-                        data-part="text-chevron"
-                    >
-                        {isTextOpen ? <ChevronDown size={14} strokeWidth={2.2} /> : <ChevronUp size={14} strokeWidth={2.2} />}
-                    </Button>
+                    <Hint label={isTextOpen ? "Hide text input" : "Show text to read"}>
+                        <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            type="button"
+                            onClick={() => setTextOpen(!isTextOpen)}
+                            aria-expanded={isTextOpen}
+                            aria-label={isTextOpen ? "Hide text input" : "Show text input"}
+                            className="flex h-5 w-14 cursor-pointer items-center justify-center rounded-full bg-white text-[#8f8f88] shadow-[0_3px_7px_-1px_rgba(0,0,0,0.14),0_1px_2px_rgba(0,0,0,0.08),inset_0_1px_0_#ffffff] ring-1 ring-black/5 transition-all hover:translate-y-[-0.5px] hover:text-[#2b2b2b] active:translate-y-0"
+                            data-part="text-chevron"
+                        >
+                            {isTextOpen ? <ChevronDown size={14} strokeWidth={2.2} /> : <ChevronUp size={14} strokeWidth={2.2} />}
+                        </Button>
+                    </Hint>
                 </div>
             </Card>
 

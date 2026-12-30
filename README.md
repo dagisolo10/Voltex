@@ -24,7 +24,7 @@ sudo pacman -S --needed slurp grim tesseract tesseract-data-eng wl-clipboard lib
 Install the package you built or received. Replace the example filename with the actual file.
 
 ```sh
-sudo pacman -U ./voltex-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./voltex-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
 Use your actual package filename, including its version and release. Pacman resolves the dependencies declared by the package. Launch **Voltex** from the app menu or run `voltex`.
@@ -90,6 +90,30 @@ The app uses Microsoft Edge WebView2. See the [WebView2 runtime page](https://de
 5. Use the download button to save a WAV file to Downloads. The settings button lets you change the capture shortcut.
 
 The app can remain in the background after its main window closes. Close the mini player to dismiss it.
+
+## Browser extension (Chrome / Chromium)
+
+The Chrome MV3 extension (`extension/`) adds in-browser selection reading: a right-click **Read selection with Voltex** menu item, a `Ctrl+Shift+Y` shortcut, a toolbar popup button, and a floating in-page mini player (play/pause, restart, stop, playback speed).
+
+The extension is standalone: it speaks with the browser's built-in voices (`speechSynthesis`), not the desktop app's Piper/Kokoro engines, and does not require Voltex to be running.
+
+### Install the extension
+
+Option A — from a GitHub release:
+
+1. Download `voltex-extension-<version>.zip` from the release and unzip it to a folder you will keep (do not delete the folder after loading).
+2. Open `chrome://extensions` in Chrome, Brave, Edge or another Chromium browser and turn on **Developer mode**.
+3. Click **Load unpacked** and choose the unzipped folder (the one containing `manifest.json`).
+
+Option B — from source:
+
+```sh
+bun install
+bun run check:extension
+bun run build:extension
+```
+
+Then load `dist-extension/` with **Load unpacked** as above. After rebuilding or replacing the files, click the **Reload** icon on the extension card at `chrome://extensions`. The extension is not currently listed on the Chrome Web Store, so Chrome may show its standard developer-mode notice at startup.
 
 ## Optional Kokoro voices
 
@@ -171,7 +195,9 @@ The cross-built setup goes under `src-tauri/target/x86_64-pc-windows-msvc/releas
 
 ### GitHub Actions
 
-If this repository is hosted on GitHub with Actions enabled, open **Actions → Windows installers → Run workflow**. After a successful run, download the `voltex-windows` artifact from the run's summary. See [GitHub's workflow instructions](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+Pushing a tag starting with `v` (for example `git tag v0.2.0 && git push origin v0.2.0`) runs the **Windows installers** workflow and automatically uploads the NSIS `-setup.exe` and `.msi` installers to the GitHub release for that tag.
+
+For a manual test build, open **Actions → Windows installers → Run workflow**. After a successful run, download the `voltex-windows` artifact from the run's summary. See [GitHub's workflow instructions](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 
 ### Checks
 

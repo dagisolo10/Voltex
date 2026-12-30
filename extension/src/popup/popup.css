@@ -1,0 +1,125 @@
+:root {
+    color-scheme: dark;
+    font-family:
+        Inter,
+        system-ui,
+        -apple-system,
+        Segoe UI,
+        sans-serif;
+}
+body {
+    margin: 0;
+    background: #111113;
+}
+.popup {
+    width: 320px;
+    padding: 16px;
+    color: #f5f5f3;
+}
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+}
+.logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 12px;
+    background: linear-gradient(180deg, #fff, #edede8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    box-shadow:
+        0 10px 22px -6px rgba(0, 0, 0, 0.6),
+        inset 0 1.5px 0 #fff;
+    transition:
+        transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
+        box-shadow 0.2s ease;
+}
+.brand:hover .logo {
+    transform: translateY(-2px) rotate(-3deg);
+}
+.logo span {
+    width: 2px;
+    background: #eb5f2f;
+    border-radius: 2px;
+    display: block;
+}
+.logo span:nth-child(1) {
+    height: 8px;
+}
+.logo span:nth-child(2) {
+    height: 14px;
+}
+.logo span:nth-child(3) {
+    height: 18px;
+}
+.logo span:nth-child(4) {
+    height: 12px;
+}
+.logo span:nth-child(5) {
+    height: 7px;
+}
+.name {
+    font-size: 15px;
+    font-weight: 700;
+}
+.sub {
+    font-size: 11px;
+    color: #9a9a94;
+    margin-top: 2px;
+}
+.primary {
+    width: 100%;
+    border: 0;
+    cursor: pointer;
+    color: #fff;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 12px 14px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #303030 0%, #242424 55%, #1c1c1c 100%);
+    box-shadow:
+        0 12px 24px -8px rgba(0, 0, 0, 0.55),
+        inset 0 1.5px 1px rgba(255, 255, 255, 0.16),
+        inset 0 -2px 4px rgba(0, 0, 0, 0.5);
+    transition:
+        transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1),
+        filter 0.18s ease,
+        box-shadow 0.18s ease;
+}
+.primary:hover {
+    filter: brightness(1.08);
+    transform: translateY(-1.5px);
+}
+.primary:active {
+    transform: translateY(1px) scale(0.98);
+    transition-duration: 0.06s;
+    box-shadow:
+        0 4px 10px -4px rgba(0, 0, 0, 0.5),
+        inset 0 2px 5px rgba(0, 0, 0, 0.4);
+}
+.primary:focus-visible {
+    outline: 2px solid rgba(235, 95, 47, 0.85);
+    outline-offset: 2px;
+}
+.hint {
+    margin: 12px 2px 0;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #a8a8a2;
+    transition: color 0.2s ease;
+}
+code {
+    color: #f0f0ee;
+}
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::after,
+    *::before {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+    }
+}

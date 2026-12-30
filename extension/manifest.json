@@ -1,0 +1,35 @@
+{
+    "manifest_version": 3,
+    "name": "Voltex Reader",
+    "description": "Read selected text aloud in a floating mini player using your browser's built-in voices.",
+    "version": "0.2.0",
+    "action": {
+        "default_title": "Voltex Reader",
+        "default_popup": "src/popup/index.html"
+    },
+    "icons": {
+        "32": "icons/32x32.png",
+        "128": "icons/128x128.png"
+    },
+    "permissions": ["activeTab", "contextMenus", "storage", "scripting"],
+    "background": {
+        "service_worker": "background.js",
+        "type": "module"
+    },
+    "commands": {
+        "read-selection": {
+            "suggested_key": {
+                "default": "Ctrl+Shift+Y",
+                "mac": "Command+Shift+Y"
+            },
+            "description": "Read selected text with Voltex"
+        }
+    },
+    "content_scripts": [
+        {
+            "matches": ["<all_urls>"],
+            "js": ["content.js"],
+            "run_at": "document_idle"
+        }
+    ]
+}
