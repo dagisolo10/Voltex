@@ -26,3 +26,6 @@ dist-ssr
 # Piper TTS model files (large local binary assets)
 /models/*.onnx
 /models/*.onnx.json
+
+# Python helper bytecode
+__pycache__/

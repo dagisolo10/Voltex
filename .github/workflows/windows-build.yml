@@ -15,6 +15,7 @@ jobs:
                   python-version: "3.12"
             - run: bun install --frozen-lockfile
             - run: bun run build
+            - run: python tests/test-kokoro-pronunciation.py
             - run: cargo test --locked
               working-directory: src-tauri
             - run: bun run package:windows

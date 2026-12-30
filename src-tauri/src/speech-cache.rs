@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::tts::{self, TtsConfig};
 
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
-const CACHE_VERSION: &[u8] = b"voltex-pcm-v1";
+const CACHE_VERSION: &[u8] = b"voltex-pcm-v2";
 
 fn chunks(text: &str) -> Vec<String> {
     let mut result = Vec::new();
@@ -159,12 +159,12 @@ pub async fn synthesize_cached(
     cache_dir: PathBuf,
     config: &TtsConfig,
 ) -> Result<Vec<u8>, tts::TtsError> {
-    // Preserve the original limit before splitting the passage.
-    tts::validate_text(text)?;
+    // Preserve the original limit before splitting/normalizing the passage.
+    let normalized = tts::prepare_text(text)?;
     let identity = fingerprint(config);
     let cache_ready = identity.is_some() && tokio::fs::create_dir_all(&cache_dir).await.is_ok();
     let mut parts = Vec::new();
-    for chunk in chunks(text) {
+    for chunk in chunks(&normalized) {
         let path = identity
             .as_ref()
             .filter(|_| cache_ready)

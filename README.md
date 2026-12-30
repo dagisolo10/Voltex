@@ -6,10 +6,10 @@ An offline desktop reader for Linux and Windows. Paste text, read a selection, o
 
 You need the app **and** a speech engine with voice data. Voice models are downloaded separately and are never included in the packages. Once set up, speech synthesis runs locally.
 
-| Platform | App package | Additional downloads |
-| --- | --- | --- |
-| Arch Linux | `.pkg.tar.zst`, installed with Pacman | Piper and a voice, or Kokoro; OCR and Wayland tools |
-| Windows | NSIS `-setup.exe` or MSI | Piper and a voice, or Kokoro; Tesseract for screen OCR |
+| Platform   | App package                           | Additional downloads                                   |
+| ---------- | ------------------------------------- | ------------------------------------------------------ |
+| Arch Linux | `.pkg.tar.zst`, installed with Pacman | Piper and a voice, or Kokoro; OCR and Wayland tools    |
+| Windows    | NSIS `-setup.exe` or MSI              | Piper and a voice, or Kokoro; Tesseract for screen OCR |
 
 If you received an installer, use the steps below. To create one from source, see [Build and package](#build-and-package). Windows installers can also be downloaded from a successful [Windows installers workflow](#github-actions) run in the repository's Actions tab.
 
@@ -99,7 +99,7 @@ On Linux
 
 ```sh
 python3 -m venv ~/.local/share/kokoro-venv
-~/.local/share/kokoro-venv/bin/python -m pip install sherpa-onnx
+~/.local/share/kokoro-venv/bin/python -m pip install sherpa-onnx espeakng-loader
 model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/com.ayakashi.voltex/models"
 mkdir -p "$model_dir"
 curl -fL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2 -o /tmp/kokoro-multi-lang-v1_0.tar.bz2
@@ -111,12 +111,14 @@ On Windows PowerShell
 ```powershell
 $venv = "$env:LOCALAPPDATA\Voltex\kokoro-venv"
 py -3.12 -m venv $venv
-& "$venv\Scripts\python.exe" -m pip install sherpa-onnx
+& "$venv\Scripts\python.exe" -m pip install sherpa-onnx espeakng-loader
 $models = "$env:APPDATA\com.ayakashi.voltex\models"
 New-Item -ItemType Directory -Force $models | Out-Null
 Invoke-WebRequest "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2" -OutFile "$env:TEMP\kokoro.tar.bz2"
 tar -xjf "$env:TEMP\kokoro.tar.bz2" -C $models
 ```
+
+Kokoro uses eSpeak NG to pronounce words missing from its built-in dictionary. If you already installed Kokoro, run the corresponding pip command above again to add the pronunciation helper.
 
 After extraction, the models folder should contain `kokoro-multi-lang-v1_0` with `model.onnx`, `voices.bin` and the other model data. Restart Voltex and choose a Kokoro voice in the player.
 

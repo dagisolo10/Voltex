@@ -113,6 +113,9 @@ pub enum TtsError {
     #[error("Kokoro is not ready: {0}")]
     KokoroNotReady(String),
 
+    #[error("Kokoro could not pronounce some words: {0}. Try a Piper voice for this passage, or remove the problematic symbol.")]
+    KokoroPronunciation(String),
+
     #[error("Failed to start speech engine: {0}")]
     Spawn(String),
 
@@ -189,8 +192,86 @@ fn validate_environment(config: &TtsConfig) -> Result<(), TtsError> {
     Ok(())
 }
 
+fn normalized_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last_was_space = false;
+    for ch in text.chars() {
+        // Drop NUL and problematic invisible/control characters that some TTS
+        // engines reject, while preserving normal writing (letters, marks,
+        // punctuation, symbols, emojis) and meaningful whitespace.
+        let bad_control = ch.is_control() && !matches!(ch, '\n' | '\r' | '\t');
+        let invisible = matches!(
+            ch,
+            '\u{00AD}' // soft hyphen
+                | '\u{034F}' // combining grapheme joiner
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FE00}'..='\u{FE0F}' // variation selectors
+                | '\u{FEFF}'
+        );
+        if bad_control || invisible || ch == '\u{FFFD}' {
+            if !last_was_space {
+                out.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        let mut ch = ch;
+        // Normalize common typographic quotes/apostrophes.
+        ch = match ch {
+            '\u{2018}' | '\u{2019}' | '\u{2032}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{2033}' => '"',
+            _ => ch,
+        };
+        // Normalize dash/minus variants that many TTS tokenizers choke on.
+        ch = match ch {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' | '\u{FE58}'
+            | '\u{FE63}' | '\u{FF0D}' => '-',
+            _ => ch,
+        };
+        // Em/en dashes become a pause; hyphens/minus become spaces so Kokoro
+        // doesn't trip over raw '-' tokens (e.g. bullets/state-of-the-art).
+        if matches!(ch, '\u{2013}' | '\u{2014}' | '\u{2015}') {
+            out.push(',');
+            out.push(' ');
+            last_was_space = true;
+            continue;
+        }
+        if ch == '-' {
+            ch = ' ';
+        }
+        // Drop common markdown markers that are not meaningful to speak.
+        if matches!(ch, '*' | '`' | '#' | '|' | '~') {
+            ch = ' ';
+        }
+        let whitespace = ch.is_whitespace();
+        if whitespace {
+            if matches!(ch, '\n' | '\r') {
+                // Keep paragraph breaks, but collapse runs.
+                while out.ends_with(' ') || out.ends_with('\t') {
+                    out.pop();
+                }
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                last_was_space = true;
+            } else if !last_was_space {
+                out.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_was_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
 pub fn validate_text(text: &str) -> Result<(), TtsError> {
-    let trimmed = text.trim();
+    let trimmed = normalized_text(text);
     if trimmed.is_empty() {
         return Err(TtsError::EmptyText);
     }
@@ -202,13 +283,24 @@ pub fn validate_text(text: &str) -> Result<(), TtsError> {
     Ok(())
 }
 
+pub fn prepare_text(text: &str) -> Result<String, TtsError> {
+    let trimmed = normalized_text(text);
+    if trimmed.is_empty() {
+        return Err(TtsError::EmptyText);
+    }
+    let char_count = trimmed.chars().count();
+    if char_count > MAX_TEXT_CHARS {
+        return Err(TtsError::TextTooLong(char_count));
+    }
+    Ok(trimmed)
+}
+
 pub async fn synthesize(
     text: &str,
     output_dir: &Path,
     config: &TtsConfig,
 ) -> Result<SynthesisResult, TtsError> {
-    validate_text(text)?;
-    let trimmed = text.trim();
+    let trimmed = prepare_text(text)?;
 
     validate_environment(config)?;
 
@@ -297,7 +389,27 @@ pub async fn synthesize(
                 output.status
             )));
         }
+        if config.kokoro.is_some() && is_pronunciation_failure(&detail) {
+            return Err(TtsError::KokoroPronunciation(detail));
+        }
         return Err(TtsError::PiperFailed(detail));
+    }
+
+    // Sherpa can report success even when its lexicon silently drops a word.
+    if config.kokoro.is_some() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let skipped: Vec<_> = stderr
+            .lines()
+            .filter_map(|line| {
+                line.split_once("OOV word skipped:")
+                    .map(|(_, word)| word.trim())
+            })
+            .take(8)
+            .collect();
+        if !skipped.is_empty() {
+            let _ = std::fs::remove_file(&output_path);
+            return Err(TtsError::KokoroPronunciation(skipped.join(", ")));
+        }
     }
 
     let valid = std::fs::metadata(&output_path)
@@ -314,6 +426,22 @@ pub async fn synthesize(
         audio_path: output_path.to_string_lossy().into_owned(),
         voice_label: config.voice_label(),
     })
+}
+
+fn is_pronunciation_failure(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    [
+        "oov",
+        "unknown symbol",
+        "unknown character",
+        "unsupported character",
+        "no phoneme",
+        "pronunciation",
+        "lexicon",
+        "token",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn tail_message(message: &str, max_chars: usize) -> String {
